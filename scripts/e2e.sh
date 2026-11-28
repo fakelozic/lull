@@ -1,11 +1,11 @@
 #!/bin/sh
 # Silent end-to-end test of the release build on a private sound server. About three minutes.
+# The checks are the Rust Lull's tests/e2e/e2e.py, unchanged except for the binary's path.
 # Needs: bwrap, pipewire, wireplumber, pactl, parec, cc, and the rain file in ~/Music.
 set -eu
 cd "$(dirname "$0")/.."
-export PATH="$HOME/.local/share/mise/shims:$PATH"
-cargo build --release --locked --quiet
-out=target/e2e
+zig build -Doptimize=safe
+out=zig-out/e2e
 rm -rf "$out"
 mkdir -p "$out"
 cc -O2 -o "$out/reference" tests/e2e/reference.c

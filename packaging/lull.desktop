@@ -1,15 +1,13 @@
 [Desktop Entry]
 Type=Application
 Version=1.5
-Name=Lull
+Name=lull
 GenericName=Focus Sound Player
 Comment=Play calm, looping focus sounds
-Exec="@BIN@"
+# Terminal controls until the window is ported (step 2). Then the flag goes and Terminal=false.
+Exec="@BIN@" --no-window
 TryExec=@BIN@
 Icon=lull
-Terminal=false
+Terminal=true
 Categories=AudioVideo;Audio;Player;
 Keywords=focus;rain;noise;music;sound;ambient;
-StartupNotify=true
-StartupWMClass=lull
-SingleMainWindow=true

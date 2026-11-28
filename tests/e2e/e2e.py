@@ -15,7 +15,7 @@ import time
 if not os.path.isdir("/sandbox/run") or os.path.exists("/dev/snd"):
     sys.exit("refusing to run outside scripts/sandbox.sh")
 
-LULL = "/lull/target/release/lull"
+LULL = "/lull/zig-out/bin/lull"
 OUT = pathlib.Path("/out")
 STATE = pathlib.Path("/sandbox/state/lull/state")
 RATE = 48000
