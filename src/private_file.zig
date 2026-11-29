@@ -72,7 +72,8 @@ pub const testing_dir = struct {
         return p;
     }
 
-    /// Removes a test folder and the plain files and links in it.
+    /// Removes a test folder and everything in it, the folder itself included.
+    /// A folder that is already gone is fine; anything left behind is an error.
     pub fn removeTree(path: []const u8) !void {
         const p = try sys.Path.from(path);
         const dir = sys.open(p.z(), .{ .ACCMODE = .RDONLY, .DIRECTORY = true }, 0) catch |err| switch (err) {
@@ -91,15 +92,26 @@ pub const testing_dir = struct {
                 at += entry.reclen;
                 if (std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..")) continue;
                 const child = try sys.Path.join(&.{ path, name });
-                if (entry.type == std.os.linux.DT.DIR) {
-                    try removeTree(child.slice());
-                    _ = try sys.check(std.os.linux.unlinkat(std.os.linux.AT.FDCWD, child.z(), std.os.linux.AT.REMOVEDIR));
-                } else try sys.unlink(child.z());
+                // The inner call removes the subfolder itself, so it must not be removed again here.
+                if (entry.type == std.os.linux.DT.DIR) try removeTree(child.slice()) else try sys.unlink(child.z());
             }
         }
-        _ = sys.check(std.os.linux.unlinkat(std.os.linux.AT.FDCWD, p.z(), std.os.linux.AT.REMOVEDIR)) catch {};
+        _ = try sys.check(std.os.linux.unlinkat(std.os.linux.AT.FDCWD, p.z(), std.os.linux.AT.REMOVEDIR));
     }
 };
+
+test "test folders are removed with what is in them" {
+    const folder = try testing_dir.make("remove-tree");
+    const inner = try sys.Path.join(&.{ folder.slice(), "a", "b" });
+    try sys.makePath(inner.slice(), 0o700);
+    for ([_][]const u8{ "first", "a/second", "a/b/third", "last" }) |leaf| {
+        const file = try sys.Path.join(&.{ folder.slice(), leaf });
+        try replace(file.slice(), "x");
+    }
+    try testing_dir.removeTree(folder.slice());
+    try std.testing.expectError(error.NotFound, sys.open(folder.z(), .{ .ACCMODE = .RDONLY, .DIRECTORY = true }, 0));
+    try testing_dir.removeTree(folder.slice());
+}
 
 test "links, pipes and huge files are harmless" {
     const folder = try testing_dir.make("private-file");
