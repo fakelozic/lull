@@ -1,8 +1,8 @@
 //! The sound process's brain: intent (playing or not), saving, and the main loop.
-//! Step 1 of the port: the terminal front end. The window, tray and media keys join in steps 2 and 3.
+//! It answers the window, the terminal (`--no-window`), and the tray, media keys and second launches.
 //!
-//! Main sleeps in one `poll` on the signals, the terminal and its mailbox, so a key, a signal or
-//! news from the audio thread each wake it at once.
+//! Main sleeps in one `poll` on the signals, its mailbox, the window's socket, the bus thread's
+//! mailbox and the terminal, so any of them wakes it at once. Nothing here ever waits on the window.
 
 const std = @import("std");
 const sys = @import("sys.zig");
@@ -10,12 +10,19 @@ const sync = @import("sync.zig");
 const why = @import("why.zig");
 const log = @import("log.zig");
 const keys = @import("keys.zig");
+const link = @import("link.zig");
+const track_mod = @import("track.zig");
 const signals = @import("signals.zig");
 const runinfo = @import("runinfo.zig");
 const timecode = @import("timecode.zig");
 const state_mod = @import("state.zig");
+const private_file = @import("private_file.zig");
 const player_mod = @import("audio/player.zig");
-const Opened = @import("sounds.zig").Opened;
+const sounds = @import("sounds.zig");
+const host = @import("host.zig");
+const front = @import("front.zig");
+const remote_mod = @import("remote/mod.zig");
+const Opened = sounds.Opened;
 const Terminal = @import("terminal.zig").Terminal;
 const linux = std.os.linux;
 
@@ -26,8 +33,15 @@ const save_every: u64 = 30 * std.time.ns_per_s;
 const tick: u64 = 250 * ms;
 /// Covers a connect in progress (3 s) plus the fade and its tail (1 s).
 const shutdown_grace: u64 = 6 * std.time.ns_per_s;
+/// The audio thread takes up to 40 ms to act on a seek. Show the target until then.
+const seek_settles: u64 = 200 * ms;
 const seek_step: i64 = 30 * rate;
 const volume_step: u8 = 5;
+/// A position change bigger than this (1.5 s) that playing doesn't explain is a jump, for MPRIS.
+const jump: u64 = rate * 3 / 2;
+/// Show requests closer than this are one request: a double-click on the tray, or another program
+/// calling in a loop, which would otherwise start a window process each time.
+const show_gap: u64 = 300 * ms;
 /// The first health line comes after 5 minutes, then hourly.
 const first_health: u64 = 300 * std.time.ns_per_s;
 const health_every: u64 = 3600 * std.time.ns_per_s;
@@ -37,9 +51,11 @@ const settles: u64 = std.time.ns_per_s;
 const underrun_every: u64 = 60 * std.time.ns_per_s;
 /// Waiting messages above which replaceable news is dropped.
 const drop_above = 128;
+/// Exists once the "still in the tray" notice has been shown.
+const hint_marker = "tray-notice-shown";
 
-/// What the window would show about trouble. The terminal shows it through the log lines.
-pub const Problem = enum { none, no_sounds, missing, unreadable, no_device, no_server };
+/// What the window shows about trouble. The terminal shows it through the log lines.
+pub const Problem = link.Problem;
 
 /// Main's mailbox: news from the audio thread. Rare, important news always fits; floods are dropped.
 pub const Inbox = struct {
@@ -63,31 +79,91 @@ const Session = struct {
     title: [256]u8,
     title_len: usize,
     total: u64,
+
+    fn name(self: *const Session) []const u8 {
+        return self.title[0..self.title_len];
+    }
+};
+
+/// The switch under way. There is never more than one, so each `opened` can only mean this one.
+const Coming = struct {
+    path: sys.Path,
+    title: [256]u8,
+    title_len: usize,
+    total: u64,
+};
+
+/// A list the window was sent, by number: a press may be on the one just replaced.
+const SentList = struct {
+    number: u64,
+    files: track_mod.List,
 };
 
 pub const App = struct {
     terminal: Terminal,
+    windowed: ?*front.Windowed = null,
+    remote: ?*remote_mod.Remote = null,
     inbox: *Inbox,
     store: state_mod.Store,
     state: state_mod.State,
     saved: ?state_mod.State = null,
+    music: sys.Path = .{},
+    /// The state folder.
+    folder: sys.Path = .{},
+    hint_due: bool = false,
+    window_changed: ?u64 = null,
+    /// What the bus was last told: track, position, when, and whether it was playing.
+    told: ?struct { track: u64, position: u64, at: u64, playing: bool } = null,
     session: ?Session = null,
+    coming: ?Coming = null,
+    /// Asked for during a switch: only the latest is kept.
+    wanted: ?sys.Path = null,
     track: u64 = 0,
+    lists: [2]?SentList = .{ null, null },
+    next_list: u64 = 1,
+    /// The window can't come back. The sound plays on until it stops.
+    windowless: bool = false,
     playing: bool = false,
     reconnecting: bool = false,
+    watched: bool = false,
     closed: bool = false,
     problem: Problem = .none,
     last_loss: ?struct { why: why.Why, retry_ms: u64 } = null,
+    seeking: ?struct { frame: u64, until: u64 } = null,
+    handled: u64 = 0,
     started: u64,
     next_health: u64,
     volume_changed: ?u64 = null,
     seek_changed: ?u64 = null,
     underruns: u64 = 0,
     underrun_logged: ?u64 = null,
+    /// Set when a stop signal or an error ended the loop.
+    failure: ?why.Why = null,
+    news: host.News = .{},
 
     pub fn init(terminal: Terminal, inbox: *Inbox, store: state_mod.Store, saved: state_mod.State) App {
         const now = sys.monoNs();
         return .{ .terminal = terminal, .inbox = inbox, .store = store, .state = saved, .started = now, .next_health = now + first_health };
+    }
+
+    /// The folders it reads sounds from and keeps its marker in.
+    pub fn setFolders(self: *App, music: []const u8, folder: []const u8) void {
+        self.music = sys.Path.from(music) catch .{};
+        self.folder = sys.Path.from(folder) catch .{};
+        const marker = sys.Path.join(&.{ folder, hint_marker }) catch return;
+        self.hint_due = if (sys.stat(marker.z(), false)) |_| false else |_| true;
+    }
+
+    /// Shows a problem found while starting.
+    pub fn setProblem(self: *App, problem: Problem) void {
+        self.problem = problem;
+    }
+
+    /// Sends what is known so far, so the window's first frame is the whole picture.
+    pub fn showNow(self: *App) void {
+        self.sendTitle();
+        self.refresh();
+        if (self.windowed) |w| if (w.window) |win| win.flush();
     }
 
     /// Starts the audio thread on a sound, paused.
@@ -97,15 +173,16 @@ pub const App = struct {
             return e;
         };
         self.track = 0;
+        self.told = null;
+        _ = p.send(.{ .watch = self.watched });
         log.notef("track.loaded", "path={s} volume={d}", .{ opened.path.slice(), self.state.volume });
         self.state.track = opened.path;
         self.state.position = p.position();
         var session: Session = .{ .player = p, .title = undefined, .title_len = opened.sound.title_len, .total = opened.total };
         @memcpy(session.title[0..session.title_len], opened.sound.title());
-        self.terminal.intro(session.title[0..session.title_len]);
+        self.terminal.intro(session.name());
         log.eventf("app.ready", "at={f} of={f}", .{ clock(self.state.position), clock(opened.total) });
         self.session = session;
-        _ = &p;
     }
 
     /// Runs until quit, a signal or an error, then fades out and saves.
@@ -114,38 +191,64 @@ pub const App = struct {
         var next_save = sys.monoNs() + save_every;
         var next_tick = sys.monoNs();
         var stopped_by: ?u32 = null;
-        var failure: ?why.Why = null;
         while (!self.closed) {
             const now = sys.monoNs();
+            const window = if (self.windowed) |w| w.window else null;
             var fds = [_]linux.pollfd{
                 .{ .fd = signal_fd, .events = linux.POLL.IN, .revents = 0 },
                 .{ .fd = self.inbox.queue.wake_fd, .events = linux.POLL.IN, .revents = 0 },
                 .{ .fd = if (self.terminal.input_open) 0 else -1, .events = linux.POLL.IN, .revents = 0 },
+                .{ .fd = if (window) |w| w.socket else -1, .events = linux.POLL.IN | if (window != null and window.?.wantsWrite()) @as(i16, linux.POLL.OUT) else 0, .revents = 0 },
+                .{ .fd = if (window) |w| w.stderr else -1, .events = linux.POLL.IN, .revents = 0 },
+                .{ .fd = if (self.remote) |r| r.wake_fd else -1, .events = linux.POLL.IN, .revents = 0 },
             };
             const wake_at = self.nextWake(next_tick, next_save);
             sys.poll(&fds, if (wake_at > now) wake_at - now else 0) catch {};
             if (fds[0].revents != 0) {
                 if (signals.take(signal_fd)) |signal| {
-                    // No tray yet, so a closed terminal (SIGHUP) stops Lull like any other signal.
-                    stopped_by = signal;
-                    break;
+                    // Closing the terminal it was started from mustn't stop a player that lives in the
+                    // tray. Logging out sends SIGTERM.
+                    if (signal == 1 and self.hasTray()) {
+                        log.note("app.terminal_closed", "carrying on in the tray");
+                    } else {
+                        stopped_by = signal;
+                        break;
+                    }
                 }
             }
             if (fds[2].revents != 0) self.terminal.readKeys(self, onKey);
             if (fds[1].revents != 0) sys.drain(self.inbox.queue.wake_fd);
             while (self.inbox.queue.pop()) |event| self.onAudio(event);
+            if (fds[5].revents != 0) if (self.remote) |r| {
+                sys.drain(r.wake_fd);
+                while (r.take()) |ask| self.onAsk(ask);
+            };
+            if (window) |w| {
+                if (fds[4].revents != 0) w.readStderr();
+                if (fds[3].revents != 0) self.readWindow(w) catch break;
+            }
             if (self.session) |*session| {
                 if (!session.player.isRunning()) {
-                    failure = why.Why.make(.output, "audio stopped unexpectedly. Your place was saved", .{});
+                    self.failure = why.Why.make(.output, "audio stopped unexpectedly. Your place was saved", .{});
                     break;
                 }
             }
+            // Nothing is playing and there is no way to start it.
+            if (self.windowless and !self.playing) self.closed = true;
+            if (self.windowed) |w| if (w.isStuckStarting()) {
+                log.warn("window.stuck", "it didn't come up in 15 s");
+                self.windowGone() catch break;
+            };
             self.periodicLog();
             if (sys.monoNs() >= next_save) {
                 _ = self.save();
                 next_save = sys.monoNs() + save_every;
             }
             self.refresh();
+            if (self.windowed) |w| {
+                if (w.window) |win| win.flush();
+                _ = w.reap();
+            }
             if (sys.monoNs() >= next_tick) next_tick = sys.monoNs() + tick;
         }
         const reason = if (stopped_by) |signal| switch (signal) {
@@ -153,9 +256,17 @@ pub const App = struct {
             2 => "SIGINT",
             15 => "SIGTERM",
             else => "signal",
-        } else if (failure != null) "error" else "quit, or closed with no tray";
+        } else if (self.failure != null) "error" else "quit, or closed with no tray";
+        if (self.remote) |r| r.stopping();
+        // Gone at once. The sound takes its second to fade.
+        if (self.windowed) |w| w.putAway();
         const finished = self.finish(reason);
-        if (failure) |f| {
+        if (self.windowed) |w| w.finish();
+        for (&self.lists) |*l| if (l.*) |*sent| {
+            sent.files.deinit();
+            l.* = null;
+        };
+        if (self.failure) |f| {
             why.last = f;
             return f.err();
         }
@@ -200,6 +311,46 @@ pub const App = struct {
         self.send(.{ .set_volume = volume });
     }
 
+    /// Opens `path` in place of the open sound, or first if none is open.
+    fn open(self: *App, path: []const u8) why.Error!void {
+        if (self.coming != null) {
+            self.wanted = sys.Path.from(path) catch null;
+            return;
+        }
+        log.notef("user.open", "path={s}", .{path});
+        const opened = Opened.open(path, 0, self.state.volume, self.music.slice()) catch {
+            log.errf("audio.failed", "{f}", .{&why.last});
+            self.problem = .unreadable;
+            return;
+        };
+        self.problem = .none;
+        self.seeking = null;
+        if (self.session) |*session| {
+            var coming: Coming = .{ .path = opened.path, .title = undefined, .title_len = opened.sound.title_len, .total = opened.total };
+            @memcpy(coming.title[0..coming.title_len], opened.sound.title());
+            if (session.player.send(.{ .open = opened.sound })) {
+                self.coming = coming;
+            } else {
+                opened.sound.destroy();
+                log.warn("audio.busy", "a switch was dropped: the audio thread is not answering");
+            }
+        } else {
+            try self.load(opened);
+            self.sendTitle();
+        }
+    }
+
+    fn seekTo(self: *App, frame_in: u64) void {
+        const session = if (self.session) |*s| s else return;
+        // During a switch the position belongs to the sound fading in.
+        const total = if (self.coming) |c| c.total else session.total;
+        const frame = @min(frame_in, total);
+        _ = session.player.send(.{ .seek_to = frame });
+        const now = sys.monoNs();
+        self.seek_changed = now;
+        self.seeking = .{ .frame = frame, .until = now + seek_settles };
+    }
+
     fn onAudio(self: *App, event: player_mod.Event) void {
         switch (event) {
             .connected => {
@@ -222,10 +373,23 @@ pub const App = struct {
             },
             .opened => {
                 _ = self.adoptSwitch();
+                self.sendTitle();
                 _ = self.save();
+                if (self.wanted) |path| {
+                    self.wanted = null;
+                    if (!std.mem.eql(u8, self.state.track.slice(), path.slice())) {
+                        self.open(path.slice()) catch log.errf("audio.failed", "{f}", .{&why.last});
+                    }
+                }
             },
             .underrun => |count| self.onUnderrun(count),
             .device => |device| log.notef("audio.device", "name={s}", .{device.buf[0..device.len]}),
+            .levels => |heard| {
+                const w = self.windowed orelse return;
+                const delay_ms: u16 = @intCast(@min((heard.at -| sys.monoNs()) / ms, 1000));
+                w.sendLevels(delay_ms, heard.levels);
+                return;
+            },
         }
         self.terminal.invalidate();
     }
@@ -252,22 +416,256 @@ pub const App = struct {
         }
     }
 
+    // ---- the window ----
+
+    fn readWindow(self: *App, w: *host.Window) why.Error!void {
+        const id = w.id;
+        w.read(&self.news);
+        for (self.news.requests[0..self.news.count]) |numbered| {
+            // A request can replace or close the window: what follows is from one already gone.
+            const windowed = self.windowed orelse return;
+            if (!windowed.isCurrent(id)) return;
+            if (numbered.request == .hello) {
+                windowed.saidHello();
+                log.event("window.opened", "");
+            }
+            self.handled = numbered.number;
+            try self.answer(numbered.request);
+        }
+        if (self.news.gone) if (self.windowed) |windowed| if (windowed.isCurrent(id)) try self.windowGone();
+    }
+
+    fn windowGone(self: *App) why.Error!void {
+        const windowed = self.windowed orelse return;
+        const after = windowed.crashed();
+        self.handled = 0;
+        self.watch(false);
+        if (after == .restarted) {
+            log.warn("window.restarted", "it closed unexpectedly");
+        } else if (self.hasTray()) {
+            log.err("window.gave_up", "still in the tray. A click there tries again");
+        } else if (self.playing) {
+            // A UI failure must never stop the sound.
+            self.windowless = true;
+            log.err("window.gave_up", "still playing. `pkill -TERM -x lull` fades out and quits");
+        } else {
+            const what = if (after == .never_opened) "it would not open" else "it kept crashing";
+            self.failure = why.Why.make(.window, "{s}. lull --no-window still works", .{what});
+            return self.failure.?.err();
+        }
+    }
+
+    fn answer(self: *App, request: link.Request) why.Error!void {
+        switch (request) {
+            // The window follows with Watch, once it knows whether it animates at all.
+            .hello => self.sendTitle(),
+            .set_playing => |on| self.setPlaying(on),
+            .volume => |v| self.setVolume(@min(v, 100)),
+            .watch => |on| self.watch(on),
+            .closed => self.putAway(),
+            .quit => self.closed = true,
+            .focused => |on| if (self.windowed) |w| w.setFocused(on),
+            .seek => |seconds| self.seekTo(seconds *| rate),
+            .list => self.sendList(),
+            .open => |o| {
+                for (&self.lists) |*l| if (l.*) |*sent| if (sent.number == o.list) {
+                    if (o.row >= sent.files.paths.items.len) return;
+                    var path: sys.Path = sys.Path.from(sent.files.paths.items[o.row]) catch return;
+                    return self.open(path.slice());
+                };
+            },
+        }
+    }
+
+    fn sendList(self: *App) void {
+        const windowed = self.windowed orelse return;
+        const number = self.next_list;
+        self.next_list += 1;
+        const current: ?[]const u8 = if (self.state.hasTrack()) self.state.track.slice() else null;
+        const made = sounds.catalogue(self.music.slice(), current, number) orelse return;
+        // Keep the newest two.
+        if (self.lists[0]) |*oldest| oldest.files.deinit();
+        self.lists[0] = self.lists[1];
+        self.lists[1] = .{ .number = number, .files = made.files };
+        windowed.sendList(made.line);
+    }
+
+    fn watch(self: *App, watched: bool) void {
+        self.watched = watched;
+        self.send(.{ .watch = watched });
+    }
+
+    fn sendTitle(self: *App) void {
+        const windowed = self.windowed orelse return;
+        const session = if (self.session) |*s| s else return;
+        windowed.sendTitle(session.name());
+    }
+
+    /// Brings the window up, with focus if the desktop gave permission.
+    fn bringUp(self: *App, token: ?[]const u8) void {
+        const windowed = self.windowed orelse return;
+        windowed.bringUp(token) catch |err| {
+            log.errf("window.start_failed", "{s}", .{sys.describe(err)});
+            return;
+        };
+        self.windowless = false;
+        self.handled = 0;
+        self.sendTitle();
+        self.refresh();
+    }
+
+    /// The window was closed, or hidden from the tray. Without a tray there would be no way back, so quit.
+    fn putAway(self: *App) void {
+        if (!self.hasTray()) {
+            self.closed = true;
+            return;
+        }
+        if (self.windowed) |w| w.putAway();
+        self.handled = 0;
+        self.watch(false);
+        log.note("window.hidden", "to the tray");
+        _ = self.save();
+        if (self.hint_due) {
+            self.hint_due = false;
+            if (self.remote) |r| r.sayStillHere();
+            const marker = sys.Path.join(&.{ self.folder.slice(), hint_marker }) catch return;
+            private_file.replace(marker.slice(), "") catch |err| log.warn("tray.notice_not_saved", sys.describe(err));
+        }
+    }
+
+    fn hasTray(self: *const App) bool {
+        return if (self.remote) |r| r.hasTray() else false;
+    }
+
+    // ---- the bus ----
+
+    fn onAsk(self: *App, ask: remote_mod.Ask) void {
+        switch (ask) {
+            .play => self.setPlaying(true),
+            .pause => self.setPlaying(false),
+            .toggle => self.setPlaying(!self.playing),
+            .seek_by => |frames| {
+                const to = @as(i64, @intCast(@min(self.headingFor(), std.math.maxInt(i63)))) +| frames;
+                self.seekTo(@intCast(@max(to, 0)));
+            },
+            .seek_to => |s| if (s.track == self.track) self.seekTo(s.frame),
+            .volume => |v| self.setVolume(@min(v, 100)),
+            .volume_by => |step| self.setVolume(@intCast(std.math.clamp(@as(i32, self.state.volume) + step, 0, 100))),
+            .show => |token| self.showFromOutside(token.get()),
+            .show_or_hide => |token| {
+                if (self.windowJustChanged()) return;
+                self.window_changed = sys.monoNs();
+                const focused = if (self.windowed) |w| w.isFocused() else false;
+                log.notef("tray.clicked", "focused={} token={}", .{ focused, token.get() != null });
+                if (focused) self.putAway() else self.bringUp(token.get());
+            },
+            .launch => |launch| self.onLaunch(&launch),
+            .open => |path| {
+                if (self.openFromOutside(path.slice())) self.setPlaying(true);
+            },
+            .quit => self.closed = true,
+        }
+    }
+
+    fn onLaunch(self: *App, launch: *const remote_mod.Launch) void {
+        log.notef("app.launched_again", "play={} at={?d} file={s}", .{ launch.play, launch.at, if (launch.file) |f| f.slice() else "None" });
+        // The window first: it is what the person is waiting to see.
+        self.showFromOutside(launch.token.get());
+        if (launch.file) |file| if (!self.openFromOutside(file.slice())) return;
+        if (launch.at) |seconds| self.seekTo(seconds *| rate);
+        if (launch.play) self.setPlaying(true);
+    }
+
+    fn windowJustChanged(self: *const App) bool {
+        return if (self.window_changed) |at| sys.monoNs() - at < show_gap else false;
+    }
+
+    fn showFromOutside(self: *App, token: ?[]const u8) void {
+        // A hidden window always opens at once. Only replacing one that is already up is spaced out.
+        const up = if (self.windowed) |w| w.isUp() else false;
+        if (up and self.windowJustChanged()) return;
+        self.window_changed = sys.monoNs();
+        self.bringUp(token);
+    }
+
+    /// True if that sound is now open or on its way.
+    fn openFromOutside(self: *App, path: []const u8) bool {
+        if (self.session != null and self.coming == null and std.mem.eql(u8, self.state.track.slice(), path)) return true;
+        self.open(path) catch {
+            log.errf("audio.failed", "{f}", .{&why.last});
+            return false;
+        };
+        return self.problem != .unreadable;
+    }
+
+    /// Where a seek that is still under way is going, else the position.
+    fn headingFor(self: *const App) u64 {
+        if (self.seeking) |s| if (sys.monoNs() < s.until) return s.frame;
+        return self.position();
+    }
+
+    fn tellRemote(self: *App, playback: link.Playback, position_now: u64, total: u64) void {
+        const r = self.remote orelse return;
+        var buf: [256]u8 = undefined;
+        const split: track_mod.Headline = if (self.session) |*s| track_mod.headline(s.name(), &buf) else .{ .title = "", .detail = "" };
+        const now = sys.monoNs();
+        var jumped = false;
+        if (self.told) |told| if (told.track == self.track) {
+            const played: f64 = if (told.playing) @as(f64, @floatFromInt(now - told.at)) / std.time.ns_per_s * rate else 0;
+            const moved = @as(f64, @floatFromInt(position_now)) - @as(f64, @floatFromInt(told.position)) - played;
+            jumped = @abs(moved) > @as(f64, @floatFromInt(jump));
+        };
+        self.told = .{ .track = self.track, .position = position_now, .at = now, .playing = playback == .playing };
+        r.update(.{
+            .playback = playback,
+            .problem = self.problem,
+            .title = split.title,
+            .detail = split.detail,
+            .track = self.track,
+            .position = position_now,
+            .total = total,
+            .volume = self.state.volume,
+        }, jumped);
+    }
+
+    // ---- time ----
+
     /// Catches up with a switch the audio thread has made and returns the position, read in the
     /// same instant, so one sound's position is never saved under the other's name.
     fn adoptSwitch(self: *App) u64 {
         const session = if (self.session) |*s| s else return self.state.position;
         const now = session.player.current();
-        self.track = now.track;
+        if (now.track != self.track) {
+            self.track = now.track;
+            if (self.coming) |coming| {
+                self.coming = null;
+                log.notef("track.switched", "path={s}", .{coming.path.slice()});
+                @memcpy(session.title[0..coming.title_len], coming.title[0..coming.title_len]);
+                session.title_len = coming.title_len;
+                session.total = coming.total;
+                self.state.track = coming.path;
+            }
+        }
         return now.position;
     }
 
-    /// When main must wake with nothing else happening. The status clock needs a tick only while it
-    /// moves on screen; everything else is a deadline, so a paused or headless lull sleeps for seconds.
+    /// When main must wake with nothing else happening. The clock needs a tick only while it moves
+    /// on screen; everything else is a deadline, so a paused or hidden lull sleeps for seconds.
     fn nextWake(self: *const App, next_tick: u64, next_save: u64) u64 {
         var at = @min(next_save, self.next_health);
-        if (self.terminal.interactive and (self.playing or self.reconnecting)) at = @min(at, next_tick);
+        const shown = self.terminal.interactive or (if (self.windowed) |w| w.isUp() else false) or self.remote != null;
+        if (shown and (self.playing or self.reconnecting)) at = @min(at, next_tick);
         if (self.volume_changed) |changed| at = @min(at, changed + settles);
         if (self.seek_changed) |changed| at = @min(at, changed + settles);
+        if (self.seeking) |s| at = @min(at, s.until);
+        if (self.windowed) |w| {
+            if (w.starting) |since| at = @min(at, since + 15 * std.time.ns_per_s + ms);
+            // Closed windows are collected, and a slow one's outbox retried.
+            if (w.leaving_count > 0) at = @min(at, sys.monoNs() + 50 * ms);
+            if (w.window) |win| if (win.wantsWrite()) {
+                at = @min(at, sys.monoNs() + 500 * ms);
+            };
+        }
         return at;
     }
 
@@ -276,9 +674,31 @@ pub const App = struct {
     }
 
     fn refresh(self: *App) void {
-        const label = if (self.session == null or !self.playing) "Paused" else if (self.reconnecting) "Reconnecting" else "Playing";
+        const now = sys.monoNs();
+        if (self.seeking) |s| if (now >= s.until) {
+            self.seeking = null;
+        };
+        const at = if (self.seeking) |s| s.frame else self.position();
         const total = if (self.session) |s| s.total else 0;
-        self.terminal.status(label, self.position(), total, self.state.volume);
+        const playback: link.Playback = if (self.session == null) .empty else if (!self.playing) .paused else if (self.reconnecting) .waiting else .playing;
+        self.tellRemote(playback, at, total);
+        if (self.windowed) |w| {
+            w.show(.{
+                .playback = playback,
+                .problem = self.problem,
+                .seconds = if (self.session != null) at / rate else 0,
+                .total = total / rate,
+                .volume = self.state.volume,
+                .handled = self.handled,
+            });
+        } else {
+            const label = switch (playback) {
+                .playing => "Playing",
+                .waiting => "Reconnecting",
+                .paused, .empty => "Paused",
+            };
+            self.terminal.status(label, at, total, self.state.volume);
+        }
     }
 
     fn periodicLog(self: *App) void {
@@ -293,9 +713,10 @@ pub const App = struct {
         };
         if (now < self.next_health) return;
         self.next_health = now + health_every;
-        log.notef("app.health", "up={d}s playing={} waiting={} at={f} underruns={d} pss={d}MB window_pss=0MB", .{
-            (now - self.started) / std.time.ns_per_s, self.playing,                     self.reconnecting, clock(self.position()),
-            self.underruns,                           runinfo.memoryMb(linux.getpid()),
+        const window_pid: ?i32 = if (self.windowed) |w| w.pid() else null;
+        log.notef("app.health", "up={d}s playing={} waiting={} at={f} underruns={d} pss={d}MB window_pss={d}MB", .{
+            (now - self.started) / std.time.ns_per_s, self.playing,                     self.reconnecting,                              clock(self.position()),
+            self.underruns,                           runinfo.memoryMb(linux.getpid()), if (window_pid) |p| runinfo.memoryMb(p) else 0,
         });
     }
 

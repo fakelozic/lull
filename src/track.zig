@@ -137,8 +137,49 @@ pub fn choose(out: *sys.Path, asked: ?[]const u8, saved: ?[]const u8, music: []c
     out.* = sys.Path.from(found.paths.items[0]) catch unreachable;
 }
 
+/// A name split the way the window and media widget show it: the sound, then what tells it apart.
+pub const Headline = struct { title: []const u8, detail: []const u8 };
+
+/// "Rain on Window with Thunder (8h)" gives "Rain on Window" and "with thunder". The detail is
+/// written into `buf`, lowercased.
+pub fn headline(name: []const u8, buf: []u8) Headline {
+    var text = std.mem.trim(u8, name, " \t");
+    // A note like "(8h)" at the end repeats what the length already says.
+    if (text.len > 0 and text[text.len - 1] == ')') {
+        if (std.mem.findLast(u8, text, " (")) |open| text = std.mem.trimEnd(u8, text[0..open], " \t");
+    }
+    const separators = [_][2][]const u8{ .{ " with ", "with " }, .{ " - ", "" }, .{ " \u{2013} ", "" }, .{ ", ", "" } };
+    for (separators) |pair| {
+        const at = std.mem.find(u8, text, pair[0]) orelse continue;
+        if (at == 0) continue;
+        const rest = text[at + pair[0].len ..];
+        const len = @min(pair[1].len + rest.len, buf.len);
+        @memcpy(buf[0..@min(pair[1].len, len)], pair[1][0..@min(pair[1].len, len)]);
+        if (len > pair[1].len) {
+            for (buf[pair[1].len..len], rest[0 .. len - pair[1].len]) |*out, c| out.* = std.ascii.toLower(c);
+        }
+        return .{ .title = text[0..at], .detail = buf[0..len] };
+    }
+    return .{ .title = text, .detail = "" };
+}
+
 const testing = std.testing;
 const private_file = @import("private_file.zig");
+
+test "names split into the sound and what tells it apart" {
+    var buf: [64]u8 = undefined;
+    const cases = [_][3][]const u8{
+        .{ "Rain on Window with Thunder (8h)", "Rain on Window", "with thunder" },
+        .{ "Ocean - Night", "Ocean", "night" },
+        .{ "Brown noise", "Brown noise", "" },
+        .{ "(8h)", "(8h)", "" },
+    };
+    for (cases) |case| {
+        const got = headline(case[0], &buf);
+        try testing.expectEqualStrings(case[1], got.title);
+        try testing.expectEqualStrings(case[2], got.detail);
+    }
+}
 
 test "listing keeps only the first few by name" {
     const folder = try private_file.testing_dir.make("track-list");

@@ -1,5 +1,7 @@
 //! The entry point. One binary, two jobs: the sound process, or (`--window`) its window.
-//! Step 1 of the Zig port: the sound process with the terminal front end (`--no-window`).
+//!
+//! Start order is for speed: config, lock, state, window, bus, then libraries and sound, which can
+//! take 10 ms and run while the window starts. Stop is the reverse.
 
 const std = @import("std");
 const version = @import("build_options").version;
@@ -16,6 +18,10 @@ const pulse = @import("ffi/pulse.zig");
 const app_mod = @import("app.zig");
 const Opened = @import("sounds.zig").Opened;
 const Terminal = @import("terminal.zig").Terminal;
+const window = @import("window/main.zig");
+const front = @import("front.zig");
+const remote_mod = @import("remote/mod.zig");
+const bus = @import("remote/bus.zig");
 
 const rate = @import("timecode.zig").rate;
 
@@ -43,12 +49,24 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     const result = switch (request) {
         .help => say(config.usage),
         .version => say("lull " ++ version ++ "\n"),
-        .window => why.fail(.window, "the window comes in step 2 of the Zig port: use lull --no-window", .{}),
+        .window => |w| beWindow(w.run[0..w.run_len], w.asked),
         .run => |options| run(options),
     };
     result catch |e| return fail(e);
     log.flush();
     return 0;
+}
+
+fn beWindow(run_id: []const u8, asked: ?u64) why.Error!void {
+    const paths = try config.Paths.fromEnv();
+    log.start(.window, run_id, paths.logs.slice(), paths.home.slice());
+    const still = paths.reducedMotion();
+    log.notef("window.starting", "reduced_motion={}", .{still});
+    window.run(still, asked) catch |err| {
+        if (err == error.NotOurs) return why.fail(.usage, "--window is used by lull itself. Run lull without it", .{});
+        const detail = if (err == error.Protocol) window.problemText() else sys.describe(err);
+        return why.fail(.window, "{s}: {s}", .{ @errorName(err), detail });
+    };
 }
 
 fn say(text: []const u8) why.Error!void {
@@ -74,44 +92,110 @@ fn run(options: config.Options) why.Error!void {
         runinfo.describe(&describe_buf), options.file orelse "None", options.at, options.play, options.no_window,
     });
     const store = try state_mod.Store.open(paths.state.slice());
-    // Handing over to a running Lull over D-Bus comes with the tray in step 3.
-    const lock = try state_mod.lock(paths.runtime.slice());
+    const lock = try lockOrHandOver(options, &paths) orelse return;
     defer sys.close(lock);
     var died_buf: [160]u8 = undefined;
     const marker = runinfo.Running.begin(paths.state.slice(), run_id, &died_buf);
     if (marker.died) |died| log.warnf("app.previous_run_died", "it was cut off without shutting down: {s}", .{died});
     // Returning, even with an error, is a known ending. Only a death leaves the marker behind.
     defer marker.running.end();
-    return play(options, &paths, store, stop);
+    return play(options, &paths, store, stop, run_id);
 }
 
-fn play(options: config.Options, paths: *const config.Paths, store: state_mod.Store, stop: sys.fd_t) why.Error!void {
-    if (!options.no_window) return why.fail(.window, "the window comes in step 2 of the Zig port: use lull --no-window", .{});
+/// Longer than a running lull needs to start or to shut down.
+const hand_over_time: u64 = 3 * std.time.ns_per_s;
+
+/// Takes the lock, or gives this launch to the lull that has it and returns null.
+/// It retries, because that one may still be starting or on its way out.
+fn lockOrHandOver(options: config.Options, paths: *const config.Paths) why.Error!?sys.fd_t {
+    var file_buf: [4096]u8 = undefined;
+    const file: ?[]const u8 = if (options.file) |f| (@import("media.zig").realPath(f, &file_buf) catch f) else null;
+    const deadline = sys.monoNs() + hand_over_time;
+    while (true) {
+        const busy = if (state_mod.lock(paths.runtime.slice())) |fd| return fd else |e| e;
+        if (busy != error.Usage) return busy;
+        const saved = why.last;
+        switch (bus.handOver(paths.token, options.play, options.at, file)) {
+            .done => {
+                log.note("app.handed_over", "lull was running, so it took this launch");
+                return null;
+            },
+            .refused => return why.fail(.usage, "lull is running, and from outside it only opens sounds inside ~/Music. Quit it first", .{}),
+            .not_ready => {
+                if (sys.monoNs() >= deadline) {
+                    why.last = saved;
+                    return busy;
+                }
+                sys.sleepNs(50 * std.time.ns_per_ms);
+            },
+        }
+    }
+}
+
+fn play(options: config.Options, paths: *const config.Paths, store: state_mod.Store, stop: sys.fd_t, run_id: []const u8) why.Error!void {
     const saved = store.load() catch blk: {
         log.warnf("state.reset", "{f}", .{&why.last});
         break :blk state_mod.State{};
     };
-    try opusfile.check();
-    try pulse.check();
-    // The terminal can't open with nothing, so every problem finding a sound stops here.
-    var chosen: sys.Path = .{};
-    try track.choose(&chosen, options.file, saved.trackPath(), paths.music.slice());
-    const same = saved.hasTrack() and std.mem.eql(u8, saved.track.slice(), chosen.slice());
-    const start = if (options.at) |seconds| seconds * rate else if (same) saved.position else 0;
-    // A path given on the command line, then or last time, may be anywhere. One we found must really be in ~/Music.
-    const chosen_by_person = options.file != null or same;
-    const opened = try Opened.open(chosen.slice(), start, saved.volume, if (chosen_by_person) null else paths.music.slice());
+    // A file named on the command line is checked before any window appears. Otherwise the window
+    // starts first, because it is the slow part and a bad file only changes what it says.
+    var first: ?First = null;
+    if (options.file != null) first = try openFirst(options, paths, &saved);
 
     const inbox = std.heap.c_allocator.create(app_mod.Inbox) catch return why.fail(.usage, "out of memory", .{});
     inbox.* = .{};
     inbox.queue.wake_fd = sys.eventFd() catch return why.fail(.usage, "Can't make a wake-up: {s}", .{sys.describe(error.Failed)});
-    var terminal = Terminal.open();
+
+    var windowed: ?*front.Windowed = null;
+    var terminal = Terminal.none();
+    if (options.no_window) {
+        terminal = Terminal.open();
+    } else {
+        const w = std.heap.c_allocator.create(front.Windowed) catch return why.fail(.usage, "out of memory", .{});
+        w.start(run_id, paths.token) catch |err| return why.fail(.window, "{s}", .{sys.describe(err)});
+        windowed = w;
+    }
     defer terminal.close();
+    const remote: ?*remote_mod.Remote = if (options.no_window) null else remote_mod.Remote.start(paths.music.slice());
+    if (first == null) first = try openFirst(options, paths, &saved);
+
     var app = app_mod.App.init(terminal, inbox, store, saved);
-    try app.load(opened);
+    app.windowed = windowed;
+    app.remote = remote;
+    app.setFolders(paths.music.slice(), paths.state.slice());
+    app.setProblem(first.?.problem);
+    if (first.?.opened) |opened| try app.load(opened);
+    app.showNow();
     const result = app.run(stop, options.play);
     terminal = app.terminal;
     return result;
+}
+
+/// What to open first, and what to tell the person about it.
+const First = struct { opened: ?Opened, problem: app_mod.Problem };
+
+fn openFirst(options: config.Options, paths: *const config.Paths, saved: *const state_mod.State) why.Error!First {
+    try opusfile.check();
+    try pulse.check();
+    // A window can open with nothing, the terminal can't.
+    const can_be_empty = !options.no_window and options.file == null;
+    var chosen: sys.Path = .{};
+    track.choose(&chosen, options.file, saved.trackPath(), paths.music.slice()) catch |e| {
+        if (!can_be_empty) return e;
+        log.warnf("app.no_sounds", "{f}", .{&why.last});
+        return .{ .opened = null, .problem = .no_sounds };
+    };
+    const same = saved.hasTrack() and std.mem.eql(u8, saved.track.slice(), chosen.slice());
+    const went_missing = options.file == null and saved.hasTrack() and !same;
+    const start = if (options.at) |seconds| seconds * rate else if (same) saved.position else 0;
+    // A path given on the command line, then or last time, may be anywhere. One we found must really be in ~/Music.
+    const chosen_by_person = options.file != null or same;
+    const opened = Opened.open(chosen.slice(), start, saved.volume, if (chosen_by_person) null else paths.music.slice()) catch |e| {
+        if (!can_be_empty) return e;
+        log.errf("audio.failed", "{f}", .{&why.last});
+        return .{ .opened = null, .problem = .unreadable };
+    };
+    return .{ .opened = opened, .problem = if (went_missing) .missing else .none };
 }
 
 test {
@@ -133,4 +217,24 @@ test {
     _ = @import("config.zig");
     _ = @import("keys.zig");
     _ = @import("app.zig");
+    _ = @import("link.zig");
+    _ = @import("visual/colour.zig");
+    _ = @import("visual/ripples.zig");
+    _ = @import("audio/spectrum.zig");
+    _ = @import("font.zig");
+    _ = @import("window/canvas.zig");
+    _ = @import("window/view.zig");
+    _ = @import("window/ui.zig");
+    _ = @import("window/fonts.zig");
+    _ = @import("window/main.zig");
+    _ = @import("wayland/wire.zig");
+    _ = @import("remote/icon.zig");
+    _ = @import("remote/mod.zig");
+    _ = @import("remote/bus.zig");
+    _ = @import("dbus/wire.zig");
+    _ = @import("dbus/conn.zig");
+    _ = @import("host.zig");
+    _ = @import("front.zig");
+    _ = @import("sounds.zig");
+    _ = @import("spawn.zig");
 }

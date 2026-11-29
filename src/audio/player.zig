@@ -10,6 +10,8 @@ const rate = @import("../timecode.zig").rate;
 const Output = @import("../ffi/pulse.zig").Output;
 const Opus = @import("../ffi/opusfile.zig").Opus;
 const engine_mod = @import("engine.zig");
+const Spectrum = @import("spectrum.zig").Spectrum;
+const Levels = @import("../visual/ripples.zig").Levels;
 
 pub const Engine = engine_mod.Engine(Opus);
 
@@ -95,6 +97,8 @@ pub const Event = union(enum) {
     opened,
     /// The buffer ran empty, with the running count for this stream.
     underrun: u64,
+    /// What the ring should show at `at` (monotonic ns), when this audio is heard. Only while watched.
+    levels: struct { at: u64, levels: Levels },
 };
 
 /// Where events go. `send` is for rare news that must arrive, `sendOrDrop` for news the next one
@@ -127,7 +131,8 @@ pub const Player = struct {
         };
         shared.position.store(sound.engine.getPosition(), .release);
         const worker = std.heap.c_allocator.create(Worker) catch return why.fail(.usage, "Can't start a thread: out of memory", .{});
-        worker.* = .{ .sound = sound, .shared = shared, .report = report, .retry_at = sys.monoNs() };
+        worker.* = .{ .sound = sound, .shared = shared, .report = report, .retry_at = sys.monoNs(), .spectrum = undefined };
+        worker.spectrum.init();
         const thread = std.Thread.spawn(.{ .stack_size = 1024 * 1024 }, Worker.run, .{worker}) catch |e| {
             std.heap.c_allocator.destroy(worker);
             return why.fail(.usage, "Can't start a thread: {s}", .{@errorName(e)});
@@ -212,6 +217,8 @@ const Worker = struct {
     next: ?Next = null,
     /// Goes up at each switch.
     track: u64 = 0,
+    /// What the ring listens to. Fed only while the window watches.
+    spectrum: Spectrum,
 
     fn engine(self: *Worker) *Engine {
         return &self.sound.engine;
@@ -367,12 +374,15 @@ const Worker = struct {
         self.takeOverIfSilent();
         const stream = if (self.stream) |*s| s else return;
         var wanted = try stream.output.writable();
+        // Once this fill is written the queue is full again, which dates every frame in it.
+        var tap: Tap = .{ .worker = self, .total_asked = wanted, .queue = stream.queue, .queued_at = sys.monoNs() };
         while (wanted > 0) {
             // Typed: @min with a constant would narrow `count` to the constant's 11 bits.
             const count: usize = @min(wanted, chunk);
             const samples = self.samples[0 .. count * 2];
             const was_silent = self.engine().isSilent();
-            self.engine().render(samples) catch {
+            tap.written = tap.total_asked - wanted;
+            self.engine().renderWithTap(samples, &tap) catch {
                 const failure = why.last;
                 self.engine().halt();
                 self.report.send(.{ .failed = failure });
@@ -411,6 +421,29 @@ const Worker = struct {
             self.report.sendOrDrop(.{ .underrun = underflows });
         }
     }
+
+    /// Hands the sound to the analyser and dates each result to when it will be heard.
+    const Tap = struct {
+        worker: *Worker,
+        total_asked: u64,
+        queue: u64,
+        queued_at: u64,
+        /// Frames of this fill written before the current chunk.
+        written: u64 = 0,
+        offset: usize = 0,
+
+        pub fn heard(self: *Tap, offset: usize, sound: []const f32) void {
+            if (!self.worker.watched) return;
+            self.offset = offset;
+            self.worker.spectrum.push(sound, self);
+        }
+
+        pub fn levels(self: *Tap, frame: usize, result: Levels) void {
+            const after = self.total_asked -| (self.written + self.offset + frame);
+            const wait = self.queue -| after;
+            self.worker.report.sendOrDrop(.{ .levels = .{ .at = self.queued_at + wait * std.time.ns_per_s / rate, .levels = result } });
+        }
+    };
 
     fn lost(self: *Worker, failure: why.Why, unheard: u64) void {
         self.engine().recover(unheard) catch self.fail(why.last);

@@ -17,6 +17,11 @@ pub const Terminal = struct {
     /// Stdin ended or failed: stop polling it. SIGHUP handles a closed terminal.
     input_open: bool = true,
 
+    /// No terminal: the window is the front end. Every call does nothing.
+    pub fn none() Terminal {
+        return .{ .interactive = false, .input_open = false };
+    }
+
     /// Switches stdin to single keys when it is a terminal.
     pub fn open() Terminal {
         var self: Terminal = .{ .interactive = sys.isTerminal(1) };

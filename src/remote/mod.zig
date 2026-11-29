@@ -1,0 +1,254 @@
+//! lull on the session bus: the tray, the media controls (MPRIS) and "show yourself" for a second
+//! launch.
+//!
+//! Main never waits for the bus. It leaves a snapshot and a nudge, and this module's thread does the
+//! talking. What comes in becomes an `Ask` in main's bounded mailbox. The bus is open to the user's
+//! own programs, so every argument is bounded here and paths must be inside ~/Music (docs/api.md).
+
+const std = @import("std");
+const sys = @import("../sys.zig");
+const sync = @import("../sync.zig");
+const log = @import("../log.zig");
+const link = @import("../link.zig");
+const media = @import("../media.zig");
+const linux = std.os.linux;
+
+/// lull's name on the bus. MPRIS fixes the prefix.
+pub const name = "org.mpris.MediaPlayer2.lull";
+/// The one object path MPRIS allows.
+pub const object = "/org/mpris/MediaPlayer2";
+
+/// Wayland's permission to take focus, if one came.
+pub const Token = struct {
+    buf: [256]u8 = undefined,
+    len: usize = 0,
+
+    pub fn get(self: *const Token) ?[]const u8 {
+        return if (self.len == 0) null else self.buf[0..self.len];
+    }
+
+    /// Takes a token from outside, if it looks like one: 1 to 256 visible ASCII characters.
+    pub fn from(text: []const u8) Token {
+        var t: Token = .{};
+        if (text.len == 0 or text.len > t.buf.len) return t;
+        for (text) |c| if (c <= 0x20 or c >= 0x7f) return t;
+        @memcpy(t.buf[0..text.len], text);
+        t.len = text.len;
+        return t;
+    }
+};
+
+/// What a second `lull` passes to the first.
+pub const Launch = struct {
+    token: Token = .{},
+    /// `--play`.
+    play: bool = false,
+    /// `--at`, in seconds.
+    at: ?u64 = null,
+    /// A file, inside ~/Music.
+    file: ?sys.Path = null,
+};
+
+/// Something asked of lull from outside its window.
+pub const Ask = union(enum) {
+    play,
+    pause,
+    toggle,
+    /// Move by this many frames.
+    seek_by: i64,
+    /// Go to this frame, if this sound is still the open one.
+    seek_to: struct { track: u64, frame: u64 },
+    /// 0-100.
+    volume: u8,
+    /// This much louder or quieter.
+    volume_by: i16,
+    /// Bring the window up.
+    show: Token,
+    /// Tray click: hide the window if it has focus, else bring it up.
+    show_or_hide: Token,
+    /// A second launch: show, and do what its arguments said.
+    launch: Launch,
+    /// Open this file, already checked to be in ~/Music, and play it.
+    open: sys.Path,
+    /// Fade out and quit.
+    quit,
+};
+
+/// What the bus shows.
+pub const Snapshot = struct {
+    playback: link.Playback = .empty,
+    problem: link.Problem = .none,
+    /// The big line.
+    title: []const u8 = "",
+    /// The line under it.
+    detail: []const u8 = "",
+    /// Goes up with each switch.
+    track: u64 = 0,
+    /// In frames.
+    position: u64 = 0,
+    /// In frames.
+    total: u64 = 0,
+    /// 0-100.
+    volume: u8 = 0,
+};
+
+/// A snapshot that owns its words, for the bus thread.
+pub const Held = struct {
+    playback: link.Playback = .empty,
+    problem: link.Problem = .none,
+    title: [256]u8 = undefined,
+    title_len: usize = 0,
+    detail: [256]u8 = undefined,
+    detail_len: usize = 0,
+    track: u64 = 0,
+    position: u64 = 0,
+    total: u64 = 0,
+    volume: u8 = 0,
+
+    pub fn of(s: Snapshot) Held {
+        var h: Held = .{ .playback = s.playback, .problem = s.problem, .track = s.track, .position = s.position, .total = s.total, .volume = s.volume };
+        h.title_len = @min(s.title.len, h.title.len);
+        @memcpy(h.title[0..h.title_len], s.title[0..h.title_len]);
+        h.detail_len = @min(s.detail.len, h.detail.len);
+        @memcpy(h.detail[0..h.detail_len], s.detail[0..h.detail_len]);
+        return h;
+    }
+
+    pub fn titleText(h: *const Held) []const u8 {
+        return h.title[0..h.title_len];
+    }
+
+    pub fn detailText(h: *const Held) []const u8 {
+        return h.detail[0..h.detail_len];
+    }
+
+    /// Equal but for the position, which is only ever read.
+    pub fn sameButPosition(a: *const Held, b: *const Held) bool {
+        return a.playback == b.playback and a.problem == b.problem and a.track == b.track and a.total == b.total and
+            a.volume == b.volume and std.mem.eql(u8, a.titleText(), b.titleText()) and std.mem.eql(u8, a.detailText(), b.detailText());
+    }
+};
+
+/// The one way a path gets in from the bus: absolute, existing, and really inside `music`.
+pub fn insideMusic(path: []const u8, music: []const u8, out: *sys.Path) bool {
+    if (path.len == 0 or path.len > 4096 or path[0] != '/') return false;
+    var real_buf: [4096]u8 = undefined;
+    const real = media.realPath(path, &real_buf) catch return false;
+    var root_buf: [4096]u8 = undefined;
+    const root = media.realPath(music, &root_buf) catch return false;
+    if (!(real.len > root.len and std.mem.startsWith(u8, real, root) and real[root.len] == '/')) return false;
+    const p = sys.Path.from(real) catch return false;
+    const meta = sys.stat(p.z(), true) catch return false;
+    if (meta.kind != .file) return false;
+    out.* = p;
+    return true;
+}
+
+/// Main's handle on all of it. Shared with the bus thread.
+pub const Remote = struct {
+    /// Readable when asks are waiting.
+    wake_fd: sys.fd_t,
+    asks: sync.Queue(Ask, 32) = .{},
+    lock: sync.Mutex = .{},
+    snapshot: Held = .{},
+    music: sys.Path,
+    /// The bus thread waits on this for news from main.
+    nudge_fd: sys.fd_t,
+    tray_online: std.atomic.Value(bool) = .init(false),
+    stopping_now: std.atomic.Value(bool) = .init(false),
+    jumped: std.atomic.Value(bool) = .init(false),
+    hint: std.atomic.Value(bool) = .init(false),
+
+    /// Connects on its own thread, so launch never waits for the bus.
+    pub fn start(music: []const u8) ?*Remote {
+        const self = std.heap.c_allocator.create(Remote) catch return null;
+        self.* = .{
+            .wake_fd = sys.eventFd() catch {
+                std.heap.c_allocator.destroy(self);
+                return null;
+            },
+            .nudge_fd = sys.eventFd() catch {
+                std.heap.c_allocator.destroy(self);
+                return null;
+            },
+            .music = sys.Path.from(music) catch .{},
+        };
+        self.asks.wake_fd = self.wake_fd;
+        const thread = std.Thread.spawn(.{ .stack_size = 1024 * 1024 }, @import("bus.zig").serve, .{self}) catch |err| {
+            log.warnf("remote.unavailable", "no media keys, tray or second launch: {s}", .{@errorName(err)});
+            std.heap.c_allocator.destroy(self);
+            return null;
+        };
+        thread.detach();
+        return self;
+    }
+
+    /// The next ask from outside.
+    pub fn take(self: *Remote) ?Ask {
+        return self.asks.pop();
+    }
+
+    /// From the bus thread. Quit always fits; the rest may be dropped in a flood.
+    pub fn ask(self: *Remote, a: Ask) void {
+        if (self.stopping_now.load(.monotonic)) return;
+        _ = if (a == .quit) self.asks.push(a) else self.asks.pushBelow(a, 16);
+    }
+
+    /// Leaves the newest state for the bus. `jumped` means the position moved other than by playing.
+    pub fn update(self: *Remote, snapshot: Snapshot, jumped: bool) void {
+        const next = Held.of(snapshot);
+        self.lock.lock();
+        const changed = !self.snapshot.sameButPosition(&next);
+        self.snapshot = next;
+        self.lock.unlock();
+        if (jumped) self.jumped.store(true, .monotonic);
+        // Position alone is only ever read, so it doesn't wake anyone.
+        if (changed or jumped) sys.wake(self.nudge_fd);
+    }
+
+    /// The newest state, for the bus thread.
+    pub fn now(self: *Remote) Held {
+        self.lock.lock();
+        defer self.lock.unlock();
+        return self.snapshot;
+    }
+
+    /// True if there is a tray icon to come back from.
+    pub fn hasTray(self: *const Remote) bool {
+        return self.tray_online.load(.monotonic);
+    }
+
+    /// Shows the "still in the tray" notification.
+    pub fn sayStillHere(self: *Remote) void {
+        self.hint.store(true, .monotonic);
+        sys.wake(self.nudge_fd);
+    }
+
+    /// From here on a second launch is told to wait and start afresh, not to show a window that is going.
+    pub fn stopping(self: *Remote) void {
+        self.stopping_now.store(true, .monotonic);
+    }
+};
+
+test "tokens from outside are bounded" {
+    try std.testing.expectEqualStrings("kwin-12_ab", Token.from("kwin-12_ab").get().?);
+    for ([_][]const u8{ "", "has space", "nul\x00", &(@as([257]u8, @splat('x'))) }) |bad| {
+        try std.testing.expect(Token.from(bad).get() == null);
+    }
+}
+
+test "paths from the bus must be inside music" {
+    const private_file = @import("../private_file.zig");
+    const music = try private_file.testing_dir.make("bus-music");
+    defer private_file.testing_dir.removeTree(music.slice()) catch {};
+    const a = try sys.Path.join(&.{ music.slice(), "a.opus" });
+    try private_file.replace(a.slice(), "");
+    const evil = try sys.Path.join(&.{ music.slice(), "link.opus" });
+    _ = linux.symlink("/etc/passwd", evil.z());
+    var out: sys.Path = .{};
+    try std.testing.expect(insideMusic(a.slice(), music.slice(), &out));
+    const up = try sys.Path.join(&.{ music.slice(), "../../etc/passwd" });
+    for ([_][]const u8{ evil.slice(), up.slice(), "relative.opus", "/etc/passwd" }) |bad| {
+        try std.testing.expect(!insideMusic(bad, music.slice(), &out));
+    }
+}

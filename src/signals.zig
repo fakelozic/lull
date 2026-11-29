@@ -30,6 +30,14 @@ pub fn take(fd: sys.fd_t) ?u32 {
     return info.signo;
 }
 
+/// In a forked child: the signals behave normally again, SIGPIPE included.
+pub fn unblockForChild() void {
+    const default: linux.Sigaction = .{ .handler = .{ .handler = linux.SIG.DFL }, .mask = linux.sigemptyset(), .flags = 0 };
+    _ = linux.sigaction(.PIPE, &default, null);
+    const s = set();
+    _ = linux.sigprocmask(linux.SIG.UNBLOCK, &s, null);
+}
+
 /// A peer that hangs up mid-write must not kill the process: the write fails with EPIPE instead.
 /// Rust's runtime does the same before `main`.
 pub fn ignorePipe() void {

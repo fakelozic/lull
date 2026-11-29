@@ -3,6 +3,17 @@
 
 const std = @import("std");
 
+/// The Wayland protocols the window speaks, turned into Zig at build time (tools/scanner.zig).
+const protocols = [_][]const u8{
+    "protocols/wayland.xml",
+    "protocols/xdg-shell.xml",
+    "protocols/viewporter.xml",
+    "protocols/xdg-decoration-unstable-v1.xml",
+    "protocols/fractional-scale-v1.xml",
+    "protocols/cursor-shape-v1.xml",
+    "protocols/xdg-activation-v1.xml",
+};
+
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
@@ -13,6 +24,19 @@ pub fn build(b: *std.Build) void {
     const options = b.addOptions();
     options.addOption([]const u8, "version", version);
 
+    const scanner = b.addExecutable(.{
+        .name = "scanner",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/scanner.zig"),
+            .target = b.graph.host,
+            .optimize = .debug,
+        }),
+    });
+    const scan = b.addRunArtifact(scanner);
+    const generated = scan.addOutputFileArg("protocol.zig");
+    for (protocols) |xml| scan.addFileArg(b.path(xml));
+    const protocol = b.createModule(.{ .root_source_file = generated });
+
     const module = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
         .target = target,
@@ -21,6 +45,10 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
     });
     module.addOptions("build_options", options);
+    module.addImport("protocol", protocol);
+    module.addAnonymousImport("barlow.ttf", .{ .root_source_file = b.path("assets/BarlowCondensed-Medium.ttf") });
+    module.addAnonymousImport("plex-mono.ttf", .{ .root_source_file = b.path("assets/IBMPlexMono-Regular.ttf") });
+    module.addAnonymousImport("prototype-ring.rgb", .{ .root_source_file = b.path("tests/fixtures/prototype-ring.rgb") });
     module.addAnonymousImport("noise.opus", .{ .root_source_file = b.path("tests/fixtures/noise.opus") });
     const exe = b.addExecutable(.{ .name = "lull", .root_module = module });
     b.installArtifact(exe);
