@@ -123,20 +123,19 @@ pub const Player = struct {
 
     /// Starts the thread on `sound`, paused. The thread owns the sound from here.
     pub fn start(sound: *Sound, report: Reporter) why.Error!Player {
+        // Each thing taken is given back if a later step fails. Once the thread runs, it owns them.
         const shared = std.heap.c_allocator.create(Shared) catch return why.fail(.usage, "Can't start a thread: out of memory", .{});
+        errdefer std.heap.c_allocator.destroy(shared);
         shared.* = .{};
-        shared.commands.wake_fd = sys.eventFd() catch {
-            std.heap.c_allocator.destroy(shared);
-            return why.fail(.usage, "Can't start a thread: {s}", .{sys.describe(error.Failed)});
-        };
+        shared.commands.wake_fd = sys.eventFd() catch return why.fail(.usage, "Can't start a thread: {s}", .{sys.describe(error.Failed)});
+        errdefer sys.close(shared.commands.wake_fd);
         shared.position.store(sound.engine.getPosition(), .release);
         const worker = std.heap.c_allocator.create(Worker) catch return why.fail(.usage, "Can't start a thread: out of memory", .{});
+        errdefer std.heap.c_allocator.destroy(worker);
         worker.* = .{ .sound = sound, .shared = shared, .report = report, .retry_at = sys.monoNs(), .spectrum = undefined };
         worker.spectrum.init();
-        const thread = std.Thread.spawn(.{ .stack_size = 1024 * 1024 }, Worker.run, .{worker}) catch |e| {
-            std.heap.c_allocator.destroy(worker);
+        const thread = std.Thread.spawn(.{ .stack_size = 1024 * 1024 }, Worker.run, .{worker}) catch |e|
             return why.fail(.usage, "Can't start a thread: {s}", .{@errorName(e)});
-        };
         return .{ .shared = shared, .thread = thread };
     }
 
@@ -177,6 +176,14 @@ pub const Player = struct {
         thread.join();
         self.thread = null;
         return true;
+    }
+
+    /// Frees what main and the thread shared, once `shutdown` has joined the thread. A thread that
+    /// had to be left behind may still be using it, so then it is kept.
+    pub fn deinit(self: *Player) void {
+        if (self.thread != null) return;
+        sys.close(self.shared.commands.wake_fd);
+        std.heap.c_allocator.destroy(self.shared);
     }
 };
 

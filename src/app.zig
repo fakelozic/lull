@@ -31,6 +31,8 @@ const clock = timecode.clock;
 const ms = std.time.ns_per_ms;
 const save_every: u64 = 30 * std.time.ns_per_s;
 const tick: u64 = 250 * ms;
+/// Asks from the bus handled before main looks at signals and the window again.
+const asks_per_wake = 32;
 /// Covers a connect in progress (3 s) plus the fade and its tail (1 s).
 const shutdown_grace: u64 = 6 * std.time.ns_per_s;
 /// The audio thread takes up to 40 ms to act on a seek. Show the target until then.
@@ -93,6 +95,10 @@ const Coming = struct {
     total: u64,
 };
 
+/// A sound to open once the switch under way is done. Where it starts belongs to it, not to
+/// whichever sound happens to be fading in when the ask comes.
+const Wanted = struct { path: sys.Path, start: ?u64 };
+
 /// A list the window was sent, by number: a press may be on the one just replaced.
 const SentList = struct {
     number: u64,
@@ -115,12 +121,18 @@ pub const App = struct {
     /// What the bus was last told: track, position, when, and whether it was playing.
     told: ?struct { track: u64, position: u64, at: u64, playing: bool } = null,
     session: ?Session = null,
+    /// The audio thread has been joined, so nothing but main holds the inbox any more.
+    audio_stopped: bool = false,
     coming: ?Coming = null,
-    /// Asked for during a switch: only the latest is kept.
-    wanted: ?sys.Path = null,
+    /// Asked for during a switch: only the latest is kept, with where it starts.
+    wanted: ?Wanted = null,
     track: u64 = 0,
     lists: [2]?SentList = .{ null, null },
     next_list: u64 = 1,
+    /// Writes routine saves off main. Made with the first.
+    saver: ?*state_mod.Saver = null,
+    /// Builds Sounds lists off main. Made when the first is asked for.
+    scanner: ?*sounds.Scanner = null,
     /// The window can't come back. The sound plays on until it stops.
     windowless: bool = false,
     playing: bool = false,
@@ -140,6 +152,8 @@ pub const App = struct {
     /// Set when a stop signal or an error ended the loop.
     failure: ?why.Why = null,
     news: host.News = .{},
+    /// The current window has requests buffered that the last read had no room for.
+    window_more: bool = false,
 
     pub fn init(terminal: Terminal, inbox: *Inbox, store: state_mod.Store, saved: state_mod.State) App {
         const now = sys.monoNs();
@@ -193,7 +207,9 @@ pub const App = struct {
         var stopped_by: ?u32 = null;
         while (!self.closed) {
             const now = sys.monoNs();
+            // Only for the poll: handling asks below can retire and free this window.
             const window = if (self.windowed) |w| w.window else null;
+            const polled_id: ?u64 = if (window) |w| w.id else null;
             var fds = [_]linux.pollfd{
                 .{ .fd = signal_fd, .events = linux.POLL.IN, .revents = 0 },
                 .{ .fd = self.inbox.queue.wake_fd, .events = linux.POLL.IN, .revents = 0 },
@@ -201,9 +217,11 @@ pub const App = struct {
                 .{ .fd = if (window) |w| w.socket else -1, .events = linux.POLL.IN | if (window != null and window.?.wantsWrite()) @as(i16, linux.POLL.OUT) else 0, .revents = 0 },
                 .{ .fd = if (window) |w| w.stderr else -1, .events = linux.POLL.IN, .revents = 0 },
                 .{ .fd = if (self.remote) |r| r.wake_fd else -1, .events = linux.POLL.IN, .revents = 0 },
+                .{ .fd = if (self.scanner) |sc| sc.wake_fd else -1, .events = linux.POLL.IN, .revents = 0 },
             };
             const wake_at = self.nextWake(next_tick, next_save);
-            sys.poll(&fds, if (wake_at > now) wake_at - now else 0) catch {};
+            const more = self.window_more and polled_id != null;
+            sys.poll(&fds, if (more or wake_at <= now) 0 else wake_at - now) catch {};
             if (fds[0].revents != 0) {
                 if (signals.take(signal_fd)) |signal| {
                     // Closing the terminal it was started from mustn't stop a player that lives in the
@@ -221,12 +239,21 @@ pub const App = struct {
             while (self.inbox.queue.pop()) |event| self.onAudio(event);
             if (fds[5].revents != 0) if (self.remote) |r| {
                 sys.drain(r.wake_fd);
-                while (r.take()) |ask| self.onAsk(ask);
+                // A bounded batch, so a flood can't keep signals waiting. The rest stays queued.
+                var taken: usize = 0;
+                while (taken < asks_per_wake) : (taken += 1) {
+                    const ask = r.take() orelse break;
+                    self.onAsk(ask);
+                }
+                if (taken == asks_per_wake) sys.wake(r.wake_fd);
             };
-            if (window) |w| {
+            if (fds[6].revents != 0) if (self.scanner) |sc| if (sc.take()) |done| self.listReady(done);
+            // The window polled above, if it is still the current one. Its readiness says nothing
+            // about a window that replaced it.
+            if (self.windowed) |wd| if (wd.window) |w| if (polled_id != null and w.id == polled_id.?) {
                 if (fds[4].revents != 0) w.readStderr();
-                if (fds[3].revents != 0) self.readWindow(w) catch break;
-            }
+                if (fds[3].revents != 0 or more) self.readWindow(w) catch break;
+            };
             if (self.session) |*session| {
                 if (!session.player.isRunning()) {
                     self.failure = why.Why.make(.output, "audio stopped unexpectedly. Your place was saved", .{});
@@ -241,7 +268,7 @@ pub const App = struct {
             };
             self.periodicLog();
             if (sys.monoNs() >= next_save) {
-                _ = self.save();
+                self.save();
                 next_save = sys.monoNs() + save_every;
             }
             self.refresh();
@@ -257,7 +284,11 @@ pub const App = struct {
             15 => "SIGTERM",
             else => "signal",
         } else if (self.failure != null) "error" else "quit, or closed with no tray";
-        if (self.remote) |r| r.stopping();
+        if (self.remote) |r| {
+            r.stopping();
+            // Launches still waiting will never be taken: say so, and they start afresh.
+            while (r.take()) |ask| if (ask == .launch) r.answer(ask.launch.caller, false);
+        }
         // Gone at once. The sound takes its second to fade.
         if (self.windowed) |w| w.putAway();
         const finished = self.finish(reason);
@@ -266,6 +297,8 @@ pub const App = struct {
             sent.files.deinit();
             l.* = null;
         };
+        if (self.scanner) |sc| sc.destroy();
+        self.scanner = null;
         if (self.failure) |f| {
             why.last = f;
             return f.err();
@@ -311,14 +344,14 @@ pub const App = struct {
         self.send(.{ .set_volume = volume });
     }
 
-    /// Opens `path` in place of the open sound, or first if none is open.
-    fn open(self: *App, path: []const u8) why.Error!void {
+    /// Opens `path` in place of the open sound, or first if none is open, at `start` (frames).
+    fn open(self: *App, path: []const u8, start: ?u64) why.Error!void {
         if (self.coming != null) {
-            self.wanted = sys.Path.from(path) catch null;
+            self.wanted = .{ .path = sys.Path.from(path) catch return, .start = start };
             return;
         }
-        log.notef("user.open", "path={s}", .{path});
-        const opened = Opened.open(path, 0, self.state.volume, self.music.slice()) catch {
+        log.notef("user.open", "path={s} start={?d}", .{ path, start });
+        const opened = Opened.open(path, start orelse 0, self.state.volume, self.music.slice()) catch {
             log.errf("audio.failed", "{f}", .{&why.last});
             self.problem = .unreadable;
             return;
@@ -363,7 +396,7 @@ pub const App = struct {
             .lost => |loss| self.onLost(loss.why, loss.retry_ms),
             .paused => {
                 log.eventf("audio.paused", "at={f}", .{clock(self.position())});
-                _ = self.save();
+                self.save();
             },
             .failed => |failure| {
                 self.playing = false;
@@ -374,12 +407,12 @@ pub const App = struct {
             .opened => {
                 _ = self.adoptSwitch();
                 self.sendTitle();
-                _ = self.save();
-                if (self.wanted) |path| {
+                self.save();
+                if (self.wanted) |wanted| {
                     self.wanted = null;
-                    if (!std.mem.eql(u8, self.state.track.slice(), path.slice())) {
-                        self.open(path.slice()) catch log.errf("audio.failed", "{f}", .{&why.last});
-                    }
+                    if (!std.mem.eql(u8, self.state.track.slice(), wanted.path.slice())) {
+                        self.open(wanted.path.slice(), wanted.start) catch log.errf("audio.failed", "{f}", .{&why.last});
+                    } else if (wanted.start) |frame| self.seekTo(frame);
                 }
             },
             .underrun => |count| self.onUnderrun(count),
@@ -421,6 +454,7 @@ pub const App = struct {
     fn readWindow(self: *App, w: *host.Window) why.Error!void {
         const id = w.id;
         w.read(&self.news);
+        self.window_more = self.news.more;
         for (self.news.requests[0..self.news.count]) |numbered| {
             // A request can replace or close the window: what follows is from one already gone.
             const windowed = self.windowed orelse return;
@@ -471,22 +505,36 @@ pub const App = struct {
                 for (&self.lists) |*l| if (l.*) |*sent| if (sent.number == o.list) {
                     if (o.row >= sent.files.paths.items.len) return;
                     var path: sys.Path = sys.Path.from(sent.files.paths.items[o.row]) catch return;
-                    return self.open(path.slice());
+                    return self.open(path.slice(), null);
                 };
             },
         }
     }
 
+    /// Asks for a Sounds list. It comes back through `listReady`, built off main.
     fn sendList(self: *App) void {
         const windowed = self.windowed orelse return;
-        const number = self.next_list;
+        const w = windowed.window orelse return;
+        if (self.scanner == null) self.scanner = sounds.Scanner.create(self.music.slice());
+        const scanner = self.scanner orelse return log.err("sounds.scan_failed", "out of memory");
+        var a: sounds.Scanner.Ask = .{ .number = self.next_list, .window = w.id };
         self.next_list += 1;
-        const current: ?[]const u8 = if (self.state.hasTrack()) self.state.track.slice() else null;
-        const made = sounds.catalogue(self.music.slice(), current, number) orelse return;
-        // Keep the newest two.
+        if (self.state.hasTrack()) {
+            a.current = self.state.track;
+            a.has_current = true;
+        }
+        scanner.ask(a);
+    }
+
+    /// A list is built. It goes to the window that asked, if that one is still up.
+    fn listReady(self: *App, done: sounds.Scanner.Done) void {
+        var made = done.made;
+        const windowed = self.windowed orelse return made.deinit();
+        if (!windowed.isCurrent(done.window)) return made.deinit();
+        // Keep the newest two, for the rows the window opens.
         if (self.lists[0]) |*oldest| oldest.files.deinit();
         self.lists[0] = self.lists[1];
-        self.lists[1] = .{ .number = number, .files = made.files };
+        self.lists[1] = .{ .number = done.number, .files = made.files };
         windowed.sendList(made.line);
     }
 
@@ -524,7 +572,7 @@ pub const App = struct {
         self.handled = 0;
         self.watch(false);
         log.note("window.hidden", "to the tray");
-        _ = self.save();
+        self.save();
         if (self.hint_due) {
             self.hint_due = false;
             if (self.remote) |r| r.sayStillHere();
@@ -559,9 +607,12 @@ pub const App = struct {
                 log.notef("tray.clicked", "focused={} token={}", .{ focused, token.get() != null });
                 if (focused) self.putAway() else self.bringUp(token.get());
             },
-            .launch => |launch| self.onLaunch(&launch),
+            .launch => |launch| {
+                self.onLaunch(&launch);
+                if (self.remote) |r| r.answer(launch.caller, true);
+            },
             .open => |path| {
-                if (self.openFromOutside(path.slice())) self.setPlaying(true);
+                if (self.openFromOutside(path.slice(), null)) self.setPlaying(true);
             },
             .quit => self.closed = true,
         }
@@ -571,8 +622,11 @@ pub const App = struct {
         log.notef("app.launched_again", "play={} at={?d} file={s}", .{ launch.play, launch.at, if (launch.file) |f| f.slice() else "None" });
         // The window first: it is what the person is waiting to see.
         self.showFromOutside(launch.token.get());
-        if (launch.file) |file| if (!self.openFromOutside(file.slice())) return;
-        if (launch.at) |seconds| self.seekTo(seconds *| rate);
+        const start: ?u64 = if (launch.at) |seconds| seconds *| rate else null;
+        if (launch.file) |file| {
+            // Where to start goes with the file, so it can't land on another sound.
+            if (!self.openFromOutside(file.slice(), start)) return;
+        } else if (start) |frame| self.seekTo(frame);
         if (launch.play) self.setPlaying(true);
     }
 
@@ -589,9 +643,12 @@ pub const App = struct {
     }
 
     /// True if that sound is now open or on its way.
-    fn openFromOutside(self: *App, path: []const u8) bool {
-        if (self.session != null and self.coming == null and std.mem.eql(u8, self.state.track.slice(), path)) return true;
-        self.open(path) catch {
+    fn openFromOutside(self: *App, path: []const u8, start: ?u64) bool {
+        if (self.session != null and self.coming == null and std.mem.eql(u8, self.state.track.slice(), path)) {
+            if (start) |frame| self.seekTo(frame);
+            return true;
+        }
+        self.open(path, start) catch {
             log.errf("audio.failed", "{f}", .{&why.last});
             return false;
         };
@@ -720,11 +777,32 @@ pub const App = struct {
         });
     }
 
-    /// False if it could not be written. The file then still holds the save before.
-    fn save(self: *App) bool {
+    /// Saves the place if it changed, off main: the saver thread writes it and logs a failure.
+    fn save(self: *App) void {
         // With nothing open the saved place still belongs to the sound that was there before.
         self.state.position = self.adoptSwitch();
-        if (self.saved) |saved| if (saved.eql(&self.state)) return true;
+        if (self.saved) |saved| if (saved.eql(&self.state)) return;
+        if (self.saver == null) self.saver = state_mod.Saver.create(self.store);
+        if (self.saver) |saver| saver.post(&self.state) else {
+            self.store.save(&self.state) catch log.errf("state.save_failed", "{f}", .{&why.last});
+        }
+        self.saved = self.state;
+    }
+
+    /// The last save, here and now, whatever was saved before, since its result is the exit's.
+    /// False if it could not be written. The file then still holds the save before.
+    fn saveLast(self: *App) bool {
+        self.state.position = self.adoptSwitch();
+        if (self.saver) |saver| {
+            // A write under way must end first: both use the same temporary file.
+            if (!saver.settle(5 * std.time.ns_per_s)) {
+                why.last = why.Why.make(.state, "the disk did not finish the last write in 5 s", .{});
+                log.errf("state.save_failed", "{f}", .{&why.last});
+                return false;
+            }
+            saver.destroy();
+            self.saver = null;
+        }
         if (self.store.save(&self.state)) {
             self.saved = self.state;
             return true;
@@ -738,8 +816,13 @@ pub const App = struct {
         log.eventf("shutdown.start", "reason={s}", .{reason});
         const clean = if (self.session) |*s| s.player.shutdown(shutdown_grace) else true;
         // The last save is the one that counts: a failure here is not a clean exit.
-        const saved = self.save();
+        const saved = self.saveLast();
         const failure = if (saved) null else why.last;
+        if (clean) {
+            if (self.session) |*s| s.player.deinit();
+            self.session = null;
+            self.audio_stopped = true;
+        }
         if (!clean) {
             log.err("shutdown.forced", "the audio thread did not stop cleanly");
             if (failure) |f| return why.fail(.state, "{s}. Audio also stopped unexpectedly", .{f.detail()});

@@ -38,8 +38,34 @@ pub const Token = struct {
     }
 };
 
+/// Who is waiting for an answer to a call: its unique name on the bus and the call's serial.
+pub const Caller = struct {
+    serial: u32 = 0,
+    name: [64]u8 = undefined,
+    /// 0: nobody is waiting.
+    len: u8 = 0,
+
+    pub fn from(name_text: []const u8, serial: u32) Caller {
+        var c: Caller = .{ .serial = serial };
+        // Unique names are short (":1.234"). One that doesn't fit gets no answer, and times out.
+        if (name_text.len == 0 or name_text.len > c.name.len) return c;
+        @memcpy(c.name[0..name_text.len], name_text);
+        c.len = @intCast(name_text.len);
+        return c;
+    }
+
+    pub fn sender(self: *const Caller) []const u8 {
+        return self.name[0..self.len];
+    }
+};
+
+/// Main's word on a launch: the second lull hears yes only once main has really taken it.
+pub const Answer = struct { caller: Caller, taken: bool };
+
 /// What a second `lull` passes to the first.
 pub const Launch = struct {
+    /// The second lull, waiting to hear that this one took over.
+    caller: Caller = .{},
     token: Token = .{},
     /// `--play`.
     play: bool = false,
@@ -149,6 +175,8 @@ pub const Remote = struct {
     /// Readable when asks are waiting.
     wake_fd: sys.fd_t,
     asks: sync.Queue(Ask, 32) = .{},
+    /// From main to the bus thread: launches main took, or will never take.
+    answers: sync.Queue(Answer, 32) = .{},
     lock: sync.Mutex = .{},
     snapshot: Held = .{},
     music: sys.Path,
@@ -174,6 +202,7 @@ pub const Remote = struct {
             .music = sys.Path.from(music) catch .{},
         };
         self.asks.wake_fd = self.wake_fd;
+        self.answers.wake_fd = self.nudge_fd;
         const thread = std.Thread.spawn(.{ .stack_size = 1024 * 1024 }, @import("bus.zig").serve, .{self}) catch |err| {
             log.warnf("remote.unavailable", "no media keys, tray or second launch: {s}", .{@errorName(err)});
             std.heap.c_allocator.destroy(self);
@@ -183,15 +212,23 @@ pub const Remote = struct {
         return self;
     }
 
+    /// From main: whether it took a launch. The bus thread passes it on.
+    pub fn answer(self: *Remote, caller: Caller, taken: bool) void {
+        if (caller.len == 0) return;
+        // A full queue means the bus thread is stuck: the caller times out and starts afresh.
+        _ = self.answers.push(.{ .caller = caller, .taken = taken });
+    }
+
     /// The next ask from outside.
     pub fn take(self: *Remote) ?Ask {
         return self.asks.pop();
     }
 
     /// From the bus thread. Quit always fits; the rest may be dropped in a flood.
-    pub fn ask(self: *Remote, a: Ask) void {
-        if (self.stopping_now.load(.monotonic)) return;
-        _ = if (a == .quit) self.asks.push(a) else self.asks.pushBelow(a, 16);
+    /// False if it was dropped: shutting down, or main is behind.
+    pub fn ask(self: *Remote, a: Ask) bool {
+        if (self.stopping_now.load(.monotonic)) return false;
+        return if (a == .quit) self.asks.push(a) else self.asks.pushBelow(a, 16);
     }
 
     /// Leaves the newest state for the bus. `jumped` means the position moved other than by playing.
@@ -225,8 +262,11 @@ pub const Remote = struct {
     }
 
     /// From here on a second launch is told to wait and start afresh, not to show a window that is going.
+    /// The bus thread also gives up lull's name, so the next lull gets it at once rather than when
+    /// this process ends: the name and the lock end together.
     pub fn stopping(self: *Remote) void {
         self.stopping_now.store(true, .monotonic);
+        sys.wake(self.nudge_fd);
     }
 };
 

@@ -26,7 +26,7 @@ sleep 1
 wireplumber -p policy > /out/wireplumber.log 2>&1 &
 sleep 1
 pipewire-pulse > /out/pipewire-pulse.log 2>&1 &
-mutter --headless --wayland --no-x11 --wayland-display lull-mutter --virtual-monitor 1920x1080 > /out/mutter.log 2>&1 &
+mutter --headless --wayland --no-x11 --wayland-display lull-mutter --virtual-monitor "$LULL_SCREEN" > /out/mutter.log 2>&1 &
 tries=0
 until [ -S "$XDG_RUNTIME_DIR/lull-mutter" ]; do
   tries=$((tries + 1))

@@ -191,15 +191,26 @@ pub const Conn = struct {
     /// Replies with nothing, if a reply is wanted.
     pub fn replyEmpty(self: *Conn, m: *const wire.Message) void {
         if (!m.wantsReply()) return;
-        var w = self.reply(m, "");
+        self.replyEmptyTo(m.sender, m.serial);
+    }
+
+    /// Replies with nothing to call `serial` from `sender`, answered later than it came.
+    pub fn replyEmptyTo(self: *Conn, sender: []const u8, serial: u32) void {
+        var w = self.writer();
+        wire.begin(&w, .reply, wire.no_reply, self.nextSerial(), .{ .reply_serial = serial, .destination = if (sender.len > 0) sender else null, .signature = "" });
         _ = self.send(&w);
     }
 
     /// Replies with an error, if a reply is wanted.
     pub fn fail(self: *Conn, m: *const wire.Message, name: []const u8, text: []const u8) void {
         if (!m.wantsReply()) return;
+        self.failTo(m.sender, m.serial, name, text);
+    }
+
+    /// Replies with an error to call `serial` from `sender`.
+    pub fn failTo(self: *Conn, sender: []const u8, serial: u32, name: []const u8, text: []const u8) void {
         var w = self.writer();
-        wire.begin(&w, .failure, wire.no_reply, self.nextSerial(), .{ .reply_serial = m.serial, .destination = if (m.sender.len > 0) m.sender else null, .error_name = name, .signature = "s" });
+        wire.begin(&w, .failure, wire.no_reply, self.nextSerial(), .{ .reply_serial = serial, .destination = if (sender.len > 0) sender else null, .error_name = name, .signature = "s" });
         w.string(text);
         _ = self.send(&w);
     }
@@ -278,4 +289,57 @@ test "bus addresses" {
     var buf: [108]u8 = undefined;
     try std.testing.expectEqualStrings("/run/user/1000/bus", try unescape("/run/user/1000/bus", &buf));
     try std.testing.expectEqualStrings("/a b", try unescape("/a%20b", &buf));
+}
+
+test "fuzz: no byte stream can confuse the framing" {
+    const fuzz = @import("../fuzz.zig");
+    var rng = fuzz.Rng.init(0x66726d);
+    var c: Conn = .{};
+    var chunk: [9000]u8 align(8) = undefined;
+    for (0..fuzz.rounds * 20) |_| {
+        // A valid header with a lying length, a real small message, or noise, cut anywhere.
+        var len: usize = 0;
+        switch (rng.below(3)) {
+            0 => {
+                var w: wire.Writer = .{ .buf = &chunk };
+                wire.begin(&w, .call, 0, 1, .{ .path = "/", .member = "M", .signature = "s" });
+                w.string("hello");
+                wire.finish(&w);
+                len = w.len;
+            },
+            1 => {
+                @memcpy(chunk[0..16], &[16]u8{ 'l', 1, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0 });
+                std.mem.writeInt(u32, chunk[4..8], rng.edgy(u32), .little);
+                std.mem.writeInt(u32, chunk[12..16], rng.edgy(u32) & 0xffff, .little);
+                len = 16 + rng.below(200);
+                rng.random().bytes(chunk[16..len]);
+            },
+            else => {
+                len = rng.below(chunk.len);
+                rng.random().bytes(chunk[0..len]);
+            },
+        }
+        const bytes = rng.damage(&chunk, len);
+        // What `fill` would have read.
+        if (c.in_start > 0) {
+            std.mem.copyForwards(u8, c.in[0 .. c.in_end - c.in_start], c.in[c.in_start..c.in_end]);
+            c.in_end -= c.in_start;
+            c.in_start = 0;
+        }
+        const room = c.in.len - c.in_end;
+        const take = @min(room, bytes.len);
+        @memcpy(c.in[c.in_end..][0..take], bytes[0..take]);
+        c.in_end += take;
+        var seen: usize = 0;
+        while (seen < 64) : (seen += 1) {
+            const m = c.next() catch {
+                // Nonsense ends the connection: start again as a reconnect would.
+                c = .{};
+                break;
+            } orelse break;
+            var r = m.body();
+            _ = r.string() catch {};
+        }
+        try std.testing.expect(c.in_start <= c.in_end and c.in_end <= c.in.len);
+    }
 }

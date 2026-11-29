@@ -137,7 +137,19 @@ class Run:
         except OSError:
             return 0
 
-    def finish(self, expect=(0,), clean=True, note="", need=None, playing=True):
+    def events(self, name):
+        found = []
+        for path in sorted((self.home / "state/lull/logs").glob("*.log")):
+            for line in path.read_text(errors="replace").splitlines():
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if event["event"] == name:
+                    found.append(event)
+        return sorted(found, key=lambda e: e["time"])
+
+    def finish(self, expect=(0,), clean=True, note="", need=None, playing=True, fail=None):
         if self.proc.poll() is None:
             self.proc.send_signal(signal.SIGTERM)
         try:
@@ -157,6 +169,8 @@ class Run:
             bad.append("attack didn't land: " + ", ".join(missed))
         if "panic" in text:
             bad.append("panic on stderr")
+        if fail:
+            bad.append(fail)
         ok = self.peak[0] < LIMIT_MB and code in expect and not bad
         results.append((self.name, ok, *self.peak))
         print(f"{'PASS' if ok else 'FAIL'}  {self.name:<24} peak PSS {self.peak[0]:6.1f}  private {self.peak[2]:6.1f}  "
@@ -357,6 +371,43 @@ def scales():
     apply_scale(1.0)
 
 
+def scale_3():
+    """3x, with the window replaced over and over, once while the old one is frozen and still holds
+    all its memory. Each window draws within the grant the sound process gives it, so the total stays
+    under the limit, and the last one is sharp again once the others have gone."""
+    if desk.SCREEN_W < 3840:
+        print("SKIP  display-scale-3          needs LULL_SCREEN=3840x2160", flush=True)
+        return
+    apply_scale(3.0)
+    run = Run("display-scale-3", "--play")
+    run.wait_for("window.opened")
+    found = run.find()
+    time.sleep(2)
+    if found:
+        desk.save_png(d.shot()[run.at[1]:run.at[1] + 1620, run.at[0]:run.at[0] + 1080], OUT / "scale-3.png")
+
+    def lift():
+        try:
+            desk.call("org.mpris.MediaPlayer2.lull", "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2", "Raise")
+        except GLib.Error:
+            pass
+    for _ in range(12):
+        lift()
+        time.sleep(random.choice([0.05, 0.4, 1.5]))
+    time.sleep(2)
+    for child in children(run.proc.pid):
+        os.kill(child, signal.SIGSTOP)
+    lift()
+    time.sleep(5)
+    lift()
+    time.sleep(4)
+    drawn = [int(e["detail"].split()[0].split("=")[1]) for e in run.events("window.buffers")]
+    last = drawn[-1] if drawn else None
+    run.finish(need={"window.killed": 1}, note=f"drawn at {sorted(set(drawn))}, last {last}",
+               fail=None if last == 360 else f"the last window drew at {last}, not 3x")
+    apply_scale(1.0)
+
+
 def no_display():
     run = Run("no-display-while-playing", "--play", env={"WAYLAND_DISPLAY": "nowhere"})
     time.sleep(8)
@@ -365,7 +416,7 @@ def no_display():
 
 
 TESTS = (soak, input_storm, huge_folder, sound_switches, many_scripts, enormous_folder, hostile_list, crash_storm,
-         frozen_window, scales, no_display)
+         frozen_window, scales, scale_3, no_display)
 if __name__ == "__main__":
     for test in TESTS:
         if ONLY and test.__name__ not in ONLY:

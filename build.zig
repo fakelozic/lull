@@ -21,8 +21,11 @@ pub fn build(b: *std.Build) void {
     const strip = b.option(bool, "strip", "Leave out symbols (default: in release builds)") orelse release;
 
     const version = b.option([]const u8, "version", "The version lull reports") orelse "0.1.0";
+    const fuzz_rounds = b.option(usize, "fuzz-rounds", "Rounds per fuzz test (default 300)") orelse 300;
+    const tsan = b.option(bool, "sanitize-thread", "Build with ThreadSanitizer, to look for races") orelse false;
     const options = b.addOptions();
     options.addOption([]const u8, "version", version);
+    options.addOption(usize, "fuzz_rounds", fuzz_rounds);
 
     const scanner = b.addExecutable(.{
         .name = "scanner",
@@ -43,6 +46,9 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .strip = strip,
         .link_libc = true,
+        .sanitize_thread = tsan,
+        // Canaries on stack buffers, the way C programs are built with -fstack-protector-strong.
+        .stack_protector = if (release) true else null,
     });
     module.addOptions("build_options", options);
     module.addImport("protocol", protocol);
@@ -51,8 +57,11 @@ pub fn build(b: *std.Build) void {
     module.addAnonymousImport("prototype-ring.rgb", .{ .root_source_file = b.path("tests/fixtures/prototype-ring.rgb") });
     module.addAnonymousImport("noise.opus", .{ .root_source_file = b.path("tests/fixtures/noise.opus") });
     const exe = b.addExecutable(.{ .name = "lull", .root_module = module });
+    // Loaded at a random address (ASLR), with full RELRO and BIND_NOW (on by default).
+    exe.pie = true;
     b.installArtifact(exe);
 
-    const tests = b.addTest(.{ .root_module = module });
+    const filters = b.option([]const []const u8, "test-filter", "Run only the tests whose names contain this") orelse &.{};
+    const tests = b.addTest(.{ .root_module = module, .filters = filters });
     b.step("test", "Run every test").dependOn(&b.addRunArtifact(tests).step);
 }

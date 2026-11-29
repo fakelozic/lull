@@ -83,3 +83,48 @@ Written while porting, newest at the bottom of each section. Versions: Zig 0.17.
   | Source | 7,959 lines of Rust and 4,323 of Slint, plus patches to two crates | 13,162 lines of Zig, including the Wayland client, the D-Bus client and the font rasteriser |
 
   The window half of Rust's CPU target (5%) is now met: 4.9%. The total is still over 5%, because the sound process decodes and analyses the levels for the ring (1.8%).
+
+## Step 5: memory checking, the way C and C++ programs are checked
+
+Zig with glibc is not memory safe in ReleaseFast, so both processes were checked with the C and C++ tools. `scripts/memory-check.sh` runs one scenario under each: windows opened, hidden, killed and frozen, sounds switched, second launches, and a flood of malformed bus calls. About 45 min.
+
+- **Valgrind memcheck** (`--trace-children=yes --track-fds=bad`): 20 processes, 19 of them windows. 0 errors, 0 bytes definitely lost.
+- **ThreadSanitizer** (`-Dsanitize-thread=true`): 0 warnings across the main, audio, bus, scanner and saver threads.
+- **glibc malloc checks** (`malloc.check=3:perturb=165:tcache_count=0`). Freed memory is filled with garbage and the heap is checked on every call. Clean.
+- **Fuzz tests** for everything lull reads from outside: bus messages, the window link, sound lines, the UI. `zig build test` runs a few hundred rounds. `zig build test -Doptimize=ReleaseSafe -Dfuzz-rounds=100000` runs them in earnest. They found one real bug: a D-Bus signature check that let a bad dict entry through to a skipper that trusted it.
+- **Hardening on release builds.** PIE, full RELRO, BIND_NOW and the stack protector. Debug builds can't have the stack protector on this target.
+
+Before and after, on the same machine, with each build taking turns:
+
+| | Before (a9496af) | After |
+|---|---|---|
+| Memcheck errors, main process | 10 (7 files left open, 3 leaks) | 0 |
+| Memcheck errors, each second launch | 2 (files left open) | 0 |
+| Bytes definitely lost | 279,592 | 0 |
+| Window processes under memcheck | 0 (Valgrind started itself, see below) | 19 |
+| ThreadSanitizer warnings | 0 | 0 |
+| glibc heap damage | none | none |
+| Fuzz crashes | an integer overflow on a bad bus message | 0 in 100,000 rounds per input |
+| Window open, playing (PSS, both processes) | 10.5 to 10.6 MB | 10.6 to 10.7 MB |
+| Window CPU, ring at 30 fps | 4.5 to 4.9% | 4.6 to 4.9% |
+| Terminal mode, playing (PSS) | 5.6 MB | 5.8 MB |
+| Start to ready (20 launches each) | 12 ms | 12 ms |
+| Worst peak, window stress | 16.2 MB | 15.8 MB, and 26.6 MB at 3x on a 4K screen |
+| Binary | 1.69 MB | 1.80 MB (PIE and the new code) |
+
+The leaks and open files were all at exit, so they never grew while lull ran. The CPU gap is noise: the after build was ahead in one run and behind in the other, and a build without PIE measured the same.
+
+Two traps:
+- **Valgrind runs lull as `valgrind`.** `/proc/self/exe` then points at Valgrind, so the window started Valgrind instead of lull. The program is now identified by an fd opened on `/proc/self/exe` and checked with `statx`.
+- **Valgrind can't run GFNI instructions.** LLVM emits them for `@bitReverse` on a native CPU, and memcheck died with SIGILL. The memcheck build uses `-Dcpu=x86_64_v3`.
+
+The review and the tools found causes, not just symptoms. Each was fixed where it starts:
+- **A freed window was polled.** The poll loop kept a pointer to a window that a restart had freed. It now keeps the window's id and looks it up again.
+- **Two windows could pass 50 MB together.** That happened while an old one was still dying. Windows now share a fixed 35 MB. Each gets a grant, and draws at the largest scale (up to 3x) that fits it. A new window is refused, or its restart waits, until the memory is free. Grants only grow. At 4K, with the window raised and frozen over and over, the worst was 26.6 MB PSS, drawn at 3x and sharp.
+- **Bursts of window requests were dropped.** Too many lines in one read were thrown away. Now they are decoded only as they are handled, and the rest stay buffered in order.
+- **The window could block on a full socket.** It now has a non-blocking outbox of whole lines.
+- **Slow work ran on the main loop.** Sounds lists were built there, and state saves wrote there. Each now has a thread of its own, and only the newest list and the newest state count. The last save at exit still happens in full.
+- **A second launch was answered before it was handled.** The answer is now sent after the file is opened (or `false` while quitting), and a seek to a start time goes with it.
+- **Bus messages were trusted after a partial check.** The whole body is now checked against its signature. Big-endian senders are read correctly. Name replies must come from the bus itself, and stale answers from a tray watcher that went away are ignored.
+- **A row could be clicked through a list that changed under the pointer.** A click now counts only if the list is still the same one that was pressed.
+- **Cleanup paths had leaks after errors.** These are fixed with `errdefer` chains in the player and in `main`, and the audio thread's memory is freed only after it has been joined.

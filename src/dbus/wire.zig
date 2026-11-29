@@ -194,11 +194,16 @@ pub fn finish(w: *Writer) void {
 
 // ---- reading ----
 
-/// How long the message starting with these 16 bytes is, all of it.
+/// The whole message's length, from its first 16 bytes, in either byte order.
 pub fn messageLength(head: *const [16]u8) Error!usize {
-    if (head[0] != 'l' or head[3] != 1) return error.BadMessage;
-    const body: usize = std.mem.readInt(u32, head[4..8], .little);
-    const fields: usize = std.mem.readInt(u32, head[12..16], .little);
+    const order: std.builtin.Endian = switch (head[0]) {
+        'l' => .little,
+        'B' => .big,
+        else => return error.BadMessage,
+    };
+    if (head[3] != 1) return error.BadMessage;
+    const body: usize = std.mem.readInt(u32, head[4..8], order);
+    const fields: usize = std.mem.readInt(u32, head[12..16], order);
     if (body > 128 * 1024 * 1024 or fields > 64 * 1024 * 1024) return error.BadMessage;
     return std.mem.alignForward(usize, 16 + fields, 8) + body;
 }
@@ -217,10 +222,12 @@ pub const Message = struct {
     signature: []const u8 = "",
     data: []const u8,
     body_start: usize,
+    /// Each message says its own byte order. lull writes little-endian, and reads both.
+    order: std.builtin.Endian = .little,
 
     /// A reader on the body.
     pub fn body(m: *const Message) Reader {
-        return .{ .data = m.data, .pos = m.body_start };
+        return .{ .data = m.data, .pos = m.body_start, .order = m.order };
     }
 
     pub fn wantsReply(m: *const Message) bool {
@@ -236,19 +243,22 @@ pub const Message = struct {
 pub fn parse(data: []const u8) Error!Message {
     if (data.len < 16) return error.BadMessage;
     if (try messageLength(data[0..16]) != data.len) return error.BadMessage;
+    const order: std.builtin.Endian = if (data[0] == 'B') .big else .little;
     var m: Message = .{
         .kind = @fromBackingInt(@intCast(data[1])),
         .flags = data[2],
-        .serial = std.mem.readInt(u32, data[8..12], .little),
+        .serial = std.mem.readInt(u32, data[8..12], order),
         .data = data,
         .body_start = 0,
+        .order = order,
     };
-    var r: Reader = .{ .data = data, .pos = 12 };
+    var r: Reader = .{ .data = data, .pos = 12, .order = order };
     const end = try r.arrayEnd(8);
     while (r.pos < end) {
         try r.alignTo(8);
         const code = try r.byte();
-        const sig = try r.signature();
+        // A header field is a variant, so its type is checked like one.
+        const sig = try r.variant();
         switch (code) {
             1, 2, 3, 4, 6, 7 => {
                 if (!std.mem.eql(u8, sig, "s") and !std.mem.eql(u8, sig, "o")) return error.BadMessage;
@@ -276,12 +286,24 @@ pub fn parse(data: []const u8) Error!Message {
     if (r.pos != end) return error.BadMessage;
     try r.alignTo(8);
     m.body_start = r.pos;
+    // The whole body, checked against its signature before anyone acts on it: a handler can then
+    // read it without running past an end, and never acts on half of a broken message.
+    var body = m.body();
+    var rest = m.signature;
+    while (rest.len > 0) {
+        const one = singleLength(rest);
+        if (one == 0) return error.BadMessage;
+        try body.skip(rest[0..one]);
+        rest = rest[one..];
+    }
+    if (body.pos != data.len) return error.BadMessage;
     return m;
 }
 
 pub const Reader = struct {
     data: []const u8,
     pos: usize,
+    order: std.builtin.Endian = .little,
 
     pub fn alignTo(r: *Reader, alignment: usize) Error!void {
         const next = std.mem.alignForward(usize, r.pos, alignment);
@@ -298,7 +320,7 @@ pub const Reader = struct {
 
     fn int(r: *Reader, comptime T: type) Error!T {
         try r.alignTo(@sizeOf(T));
-        return std.mem.readInt(T, (try r.take(@sizeOf(T)))[0..@sizeOf(T)], .little);
+        return std.mem.readInt(T, (try r.take(@sizeOf(T)))[0..@sizeOf(T)], r.order);
     }
 
     pub fn byte(r: *Reader) Error!u8 {
@@ -352,15 +374,18 @@ pub const Reader = struct {
     /// Reads a variant's type; the value follows.
     pub fn variant(r: *Reader) Error![]const u8 {
         const sig = try r.signature();
-        if (sig.len == 0 or singleLength(sig) != sig.len) return error.BadMessage;
+        if (!wellFormed(sig, false)) return error.BadMessage;
         return sig;
     }
 
-    /// Skips one complete value of type `sig`, which must be exactly one type.
+    /// Skips one complete value of type `sig`. The type is checked here, whoever called: it comes
+    /// from the peer one way or another.
     pub fn skip(r: *Reader, sig: []const u8) Error!void {
+        if (!wellFormed(sig, false)) return error.BadMessage;
         try r.skipDepth(sig, 0);
     }
 
+    /// `sig` is a part of a type already found well formed.
     fn skipDepth(r: *Reader, sig: []const u8, depth: u8) Error!void {
         if (depth > 32 or sig.len == 0) return error.BadMessage;
         switch (sig[0]) {
@@ -378,7 +403,12 @@ pub const Reader = struct {
             'a' => {
                 const element = sig[1..][0..singleLength(sig[1..])];
                 const end = try r.arrayEnd(alignOf(element));
-                while (r.pos < end) try r.skipDepth(element, depth + 1);
+                while (r.pos < end) {
+                    // Every element takes at least a byte, so this always moves on.
+                    const before = r.pos;
+                    try r.skipDepth(element, depth + 1);
+                    if (r.pos == before) return error.BadMessage;
+                }
                 if (r.pos != end) return error.BadMessage;
             },
             '(', '{' => {
@@ -396,6 +426,30 @@ pub const Reader = struct {
     }
 };
 
+/// True if `sig` is exactly one complete type by all the spec's rules: what `singleLength` measures,
+/// and besides, a dict entry only as an array's element, keyed by a basic type.
+pub fn wellFormed(sig: []const u8, array_element: bool) bool {
+    if (sig.len == 0 or singleLength(sig) != sig.len) return false;
+    switch (sig[0]) {
+        'a' => return wellFormed(sig[1..], true),
+        '(', '{' => {
+            if (sig[0] == '{' and (!array_element or !isBasic(sig[1]))) return false;
+            var rest = sig[1 .. sig.len - 1];
+            while (rest.len > 0) {
+                const one = singleLength(rest);
+                if (!wellFormed(rest[0..one], false)) return false;
+                rest = rest[one..];
+            }
+            return true;
+        },
+        else => return true,
+    }
+}
+
+fn isBasic(c: u8) bool {
+    return std.mem.findScalar(u8, "ybnqiuxtdsogh", c) != null;
+}
+
 /// How many characters of `sig` make its first complete type. 0 if it is malformed.
 pub fn singleLength(sig: []const u8) usize {
     if (sig.len == 0) return 0;
@@ -407,11 +461,16 @@ pub fn singleLength(sig: []const u8) usize {
         '(', '{' => {
             const close: u8 = if (sig[0] == '(') ')' else '}';
             var at: usize = 1;
+            var fields: usize = 0;
             while (at < sig.len and sig[at] != close) {
                 const one = singleLength(sig[at..]);
                 if (one == 0) return 0;
                 at += one;
+                fields += 1;
             }
+            // The spec: a struct has at least one field, a dict entry exactly two. "()" and "{}"
+            // would be elements of no size, and an array of them would never end.
+            if (fields == 0 or (close == '}' and fields != 2)) return 0;
             return if (at < sig.len) at + 1 else 0;
         },
         'y', 'b', 'n', 'q', 'i', 'u', 'x', 't', 'd', 's', 'o', 'g', 'v', 'h' => return 1,
@@ -470,4 +529,115 @@ test "malformed messages are refused" {
     try testing.expectError(error.BadMessage, parse(&buf));
     var r: Reader = .{ .data = &[_]u8{ 0xff, 0xff, 0xff, 0x0f }, .pos = 0 };
     try testing.expectError(error.BadMessage, r.string());
+}
+
+test "empty structs are refused, so an array of them can't spin forever" {
+    try testing.expectEqual(@as(usize, 0), singleLength("()"));
+    try testing.expectEqual(@as(usize, 0), singleLength("a()"));
+    try testing.expectEqual(@as(usize, 0), singleLength("a{}"));
+    try testing.expectEqual(@as(usize, 0), singleLength("a{s}"));
+    try testing.expectEqual(@as(usize, 0), singleLength("a{sss}"));
+    try testing.expectEqual(@as(usize, 5), singleLength("a{sv}"));
+    // The attack: a variant claiming "a()" with 8 bytes of array. It must fail, not loop.
+    var buf: [64]u8 align(8) = @splat(0);
+    buf[0] = 3;
+    @memcpy(buf[1..5], "a()\x00");
+    std.mem.writeInt(u32, buf[8..12], 8, .little);
+    var r: Reader = .{ .data = &buf, .pos = 0 };
+    try testing.expectError(error.BadMessage, r.skip("v"));
+}
+
+test "a big-endian call is read like any other" {
+    // Header: 'B', call, no flags, version 1, body 8 bytes, serial 7, one field: path "/" (code 1),
+    // then member "Ping" (code 3), signature "u" (code 8). Body: u32 9, big-endian, padded.
+    var buf: [128]u8 align(8) = @splat(0);
+    var at: usize = 16;
+    const put = struct {
+        fn field(b: []u8, pos: *usize, code: u8, sig: u8, text: []const u8) void {
+            pos.* = std.mem.alignForward(usize, pos.*, 8);
+            b[pos.*] = code;
+            b[pos.* + 1] = 1;
+            b[pos.* + 2] = sig;
+            b[pos.* + 3] = 0;
+            pos.* += 4;
+            if (sig == 'g') {
+                b[pos.*] = @intCast(text.len);
+                pos.* += 1;
+            } else {
+                std.mem.writeInt(u32, b[pos.*..][0..4], @intCast(text.len), .big);
+                pos.* += 4;
+            }
+            @memcpy(b[pos.*..][0..text.len], text);
+            pos.* += text.len + 1;
+        }
+    };
+    put.field(&buf, &at, 1, 'o', "/");
+    put.field(&buf, &at, 3, 's', "Ping");
+    put.field(&buf, &at, 8, 'g', "u");
+    const fields_len = at - 16;
+    at = std.mem.alignForward(usize, at, 8);
+    std.mem.writeInt(u32, buf[at..][0..4], 9, .big);
+    const total = at + 4;
+    @memcpy(buf[0..4], &[_]u8{ 'B', 1, 0, 1 });
+    std.mem.writeInt(u32, buf[4..8], 4, .big);
+    std.mem.writeInt(u32, buf[8..12], 7, .big);
+    std.mem.writeInt(u32, buf[12..16], @intCast(fields_len), .big);
+    const m = try parse(buf[0..total]);
+    try testing.expectEqual(@as(u32, 7), m.serial);
+    try testing.expectEqualStrings("Ping", m.member);
+    var r = m.body();
+    try testing.expectEqual(@as(u32, 9), try r.uint32());
+}
+
+test "a header field of a broken type is refused, not walked" {
+    // The fuzzer's find: header field 9 typed "(" or "()" reached skip unchecked and underflowed.
+    for ([_][]const u8{ "(", "()", "a", "{s}", "(y", "aa" }) |bad| {
+        var buf: [64]u8 align(8) = @splat(0);
+        @memcpy(buf[0..4], &[_]u8{ 'l', 1, 0, 1 });
+        // Header fields: one, code 9, then the type, padded to 8 with zeros.
+        buf[16] = 9;
+        buf[17] = @intCast(bad.len);
+        @memcpy(buf[18..][0..bad.len], bad);
+        const fields_len: u32 = 8;
+        std.mem.writeInt(u32, buf[12..16], fields_len, .little);
+        try testing.expectError(error.BadMessage, parse(buf[0..try messageLength(buf[0..16])]));
+        var r: Reader = .{ .data = &buf, .pos = 24 };
+        try testing.expectError(error.BadMessage, r.skip(bad));
+    }
+}
+
+test "dict entries only inside arrays, keyed by a basic type" {
+    try testing.expect(wellFormed("a{sv}", false));
+    try testing.expect(wellFormed("a{oa{sv}}", false));
+    try testing.expect(!wellFormed("{sv}", false));
+    try testing.expect(!wellFormed("({sv})", false));
+    try testing.expect(!wellFormed("a{vs}", false));
+    try testing.expect(!wellFormed("a{(i)s}", false));
+    try testing.expect(!wellFormed("a{a{ss}s}", false));
+}
+
+test "a body that doesn't match its signature is refused whole" {
+    var buf: [256]u8 align(8) = undefined;
+    // An array claiming more than the body holds.
+    var w: Writer = .{ .buf = &buf };
+    begin(&w, .call, 0, 1, .{ .path = "/", .member = "M", .signature = "ai" });
+    w.uint32(400);
+    finish(&w);
+    try testing.expectError(error.BadMessage, parse(buf[0..w.len]));
+    // Bytes left over after the last value.
+    w = .{ .buf = &buf };
+    begin(&w, .call, 0, 1, .{ .path = "/", .member = "M", .signature = "u" });
+    w.uint32(7);
+    w.uint32(8);
+    finish(&w);
+    try testing.expectError(error.BadMessage, parse(buf[0..w.len]));
+    // And a good one still passes.
+    w = .{ .buf = &buf };
+    begin(&w, .call, 0, 1, .{ .path = "/", .member = "M", .signature = "ua{sv}" });
+    w.uint32(7);
+    const a = w.beginArray(8);
+    w.entry("k", "u", @as(u32, 1));
+    w.endArray(a);
+    finish(&w);
+    _ = try parse(buf[0..w.len]);
 }

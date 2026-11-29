@@ -22,8 +22,6 @@ const Rect = canvas_mod.Rect;
 
 /// How long the first frame may wait for the first snapshot, so it isn't blank and then filled in.
 const first_snapshot: u64 = 80 * std.time.ns_per_ms;
-/// How long a request may wait for a busy sound process.
-const send_wait: u64 = std.time.ns_per_s;
 /// 30 fps, the required minimum. At 60 Hz each frame shows for exactly two refreshes.
 const frame_ns: u64 = 33_333_333;
 /// The accent follows the ring five times a second. Every frame would repaint all the controls.
@@ -36,6 +34,15 @@ const unseen_limit = 30;
 const most_queued = 64;
 const left_button: u32 = 0x110;
 const scale_one: u32 = 120;
+/// Drawn at 3x at most, as the Rust lull did; the compositor stretches it beyond. Below that, the
+/// grant from the sound process decides: see `drawScale`.
+const most_scale: u32 = 3 * scale_one;
+const least_scale: u32 = scale_one / 2;
+
+comptime {
+    // The sound process budgets memory with link's size: it must be the size drawn.
+    std.debug.assert(ui_mod.width == link.window_width and ui_mod.height == link.window_height);
+}
 
 pub const Error = error{ NotOurs, Missing, OutOfMemory } || wire.Error;
 
@@ -50,7 +57,6 @@ pub fn run(still: bool, asked: ?u64) Error!void {
     var addr: linux.sockaddr.un = undefined;
     var addr_len: linux.socklen_t = @sizeOf(linux.sockaddr.un);
     _ = sys.check(linux.getpeername(0, @ptrCast(&addr), &addr_len)) catch return error.NotOurs;
-    try sys.setTimeout(0, .write, send_wait);
 
     const started = sys.monoNs();
     window = .{ .conn = .{ .fd = -1 }, .still = still, .asked = asked, .ring = undefined, .fonts = undefined };
@@ -78,6 +84,9 @@ const Link = struct {
     reported: bool = false,
     queue: [most_queued]struct { due: u64, levels: link.Levels } = undefined,
     queued: usize = 0,
+    /// Bytes this window may keep for pixels. Until the sound process says, enough for 1x, which
+    /// it always keeps free for a window it starts.
+    grant: usize = link.pixelBytes(scale_one),
 
     /// Takes what has arrived, without waiting.
     fn fill(self: *Link) void {
@@ -110,6 +119,10 @@ const Link = struct {
             };
             switch (message) {
                 .levels => |l| self.push(sys.monoNs() + @as(u64, l.delay_ms) * std.time.ns_per_ms, l.levels),
+                .grant => |bytes| if (bytes > self.grant) {
+                    self.grant = bytes;
+                    took = true;
+                },
                 else => {
                     ui.receive(message);
                     took = true;
@@ -164,6 +177,9 @@ const Buffer = struct {
 const Window = struct {
     conn: wire.Conn,
     link: Link = .{},
+    /// Request lines on their way to the sound process.
+    out: [4096]u8 = undefined,
+    out_len: usize = 0,
     ui: Ui = .{},
     fonts: canvas_mod.Fonts,
     ring: ripples.Ripples,
@@ -191,7 +207,12 @@ const Window = struct {
     hidden: bool = false,
     activated: bool = false,
     suspended: bool = false,
-    scale: u32 = scale_one,
+    /// The whole scale the compositor prefers for this surface (wl_surface v6).
+    whole_scale: u32 = scale_one,
+    /// The fractional scale it prefers, once it has said. Drawn at only with a viewport.
+    fractional_scale: ?u32 = null,
+    /// The scale the buffers are drawn at now: the preferred one, within the grant.
+    drawn: u32 = scale_one,
 
     pointer: u32 = 0,
     cursor: u32 = 0,
@@ -303,6 +324,15 @@ const Window = struct {
     pub fn handle(self: *Window, m: wire.Message) HandleError!void {
         const c = &self.conn;
         switch (m.interface) {
+            // Compositors without fractional scaling still say which whole scale suits the output.
+            .wl_surface => switch (try m.decode(p.wl_surface)) {
+                // Kept even when fractional scaling is offered: that one may never say anything.
+                .preferred_buffer_scale => |e| {
+                    self.whole_scale = @intCast(std.math.clamp(e.factor, 1, most_scale / scale_one) * scale_one);
+                    self.redraw = self.whole();
+                },
+                else => {},
+            },
             .xdg_wm_base => switch (try m.decode(p.xdg_wm_base)) {
                 .ping => |e| try p.xdg_wm_base.pong(c, m.id, e.serial),
             },
@@ -341,11 +371,8 @@ const Window = struct {
             },
             .wp_fractional_scale_v1 => switch (try m.decode(p.wp_fractional_scale_v1)) {
                 .preferred_scale => |e| {
-                    const next = std.math.clamp(e.scale, 60, 480);
-                    if (next != self.scale) {
-                        self.scale = next;
-                        self.redraw = self.whole();
-                    }
+                    self.fractional_scale = std.math.clamp(e.scale, least_scale, most_scale);
+                    self.redraw = self.whole();
                 },
             },
             .wl_buffer => switch (try m.decode(p.wl_buffer)) {
@@ -606,12 +633,25 @@ const Window = struct {
         return .{ .x0 = std.math.minInt(i32) / 2, .y0 = std.math.minInt(i32) / 2, .x1 = std.math.maxInt(i32) / 2, .y1 = std.math.maxInt(i32) / 2 };
     }
 
+    /// The scale to draw at: the one the compositor prefers, lowered until the pixels fit in the
+    /// grant. The grant is what keeps lull under its memory limit while two windows overlap; the
+    /// compositor stretches what is drawn lower, and a raised grant makes it sharp again.
+    fn drawScale(self: *const Window) u32 {
+        // Without a viewport the buffer scale is a whole number, and the size must divide by it.
+        const whole_only = self.viewport == 0;
+        var scale: u32 = if (whole_only) self.whole_scale else self.fractional_scale orelse self.whole_scale;
+        const step: u32 = if (whole_only) scale_one else 1;
+        const least: u32 = if (whole_only) scale_one else least_scale;
+        while (scale > least and link.pixelBytes(scale) > self.link.grant) scale -= step;
+        return scale;
+    }
+
     fn canvasView(self: *const Window) canvas_mod.Canvas {
         return .{
             .pixels = self.canvas,
             .width = self.size[0],
             .height = self.size[1],
-            .scale = @as(f32, @floatFromInt(self.scale)) / @as(f32, @floatFromInt(scale_one)),
+            .scale = @as(f32, @floatFromInt(self.drawn)) / @as(f32, @floatFromInt(scale_one)),
             .clip = .{ .x1 = @intCast(self.size[0]), .y1 = @intCast(self.size[1]) },
         };
     }
@@ -622,10 +662,13 @@ const Window = struct {
             self.redraw = self.whole();
             self.ui.dirty = false;
         }
-        const w: usize = (@as(usize, @intFromFloat(ui_mod.width)) * self.scale + scale_one / 2) / scale_one;
-        const h: usize = (@as(usize, @intFromFloat(ui_mod.height)) * self.scale + scale_one / 2) / scale_one;
-        if (w != self.size[0] or h != self.size[1]) {
+        const scale = self.drawScale();
+        const w: usize = (@as(usize, link.window_width) * scale + scale_one / 2) / scale_one;
+        const h: usize = (@as(usize, link.window_height) * scale + scale_one / 2) / scale_one;
+        if (w != self.size[0] or h != self.size[1] or scale != self.drawn) {
+            self.drawn = scale;
             try self.newBuffers(w, h);
+            log.notef("window.buffers", "scale={d} bytes={d} grant={d}", .{ scale, link.pixelBytes(scale), self.link.grant });
             self.redraw = self.whole();
             self.fitRing();
         }
@@ -661,7 +704,7 @@ const Window = struct {
         self.frame_pending = true;
         try p.wl_surface.attach(c, self.surface, buffer.id, 0, 0);
         try p.wl_surface.damage_buffer(c, self.surface, d.x0, d.y0, d.x1 - d.x0, d.y1 - d.y0);
-        if (self.viewport == 0) try p.wl_surface.set_buffer_scale(c, self.surface, @intCast((self.scale + scale_one - 1) / scale_one));
+        if (self.viewport == 0) try p.wl_surface.set_buffer_scale(c, self.surface, @intCast(self.drawn / scale_one));
         try p.wl_surface.commit(c, self.surface);
         self.damage = .{};
         if (self.animating) self.run_frames +%= 1;
@@ -693,16 +736,36 @@ const Window = struct {
         self.size = .{ w, h };
     }
 
-    /// Sends what the ui asked for. A request that can't go in a second is lost, not waited on.
+    /// Moves what the ui asked for into the outbox, whole lines only, and sends what the socket
+    /// takes now. Never waits: what doesn't go now goes when the socket is writable, so a slow sound
+    /// process can't hold the window up, and a line is never cut in half.
     fn sendRequests(self: *Window) void {
+        var taken: usize = 0;
         for (self.ui.outbox[0..self.ui.outbox_len]) |entry| {
             var buf: [64]u8 = undefined;
-            sys.writeAll(0, entry.request.encode(&buf, entry.number)) catch |err| {
-                log.warn("window.send_failed", sys.describe(err));
-                break;
-            };
+            const line = entry.request.encode(&buf, entry.number);
+            if (line.len > self.out.len - self.out_len) break;
+            @memcpy(self.out[self.out_len..][0..line.len], line);
+            self.out_len += line.len;
+            taken += 1;
         }
-        self.ui.outbox_len = 0;
+        // The rest stays queued in the ui, in order.
+        const left = self.ui.outbox_len - taken;
+        std.mem.copyForwards(@TypeOf(self.ui.outbox[0]), self.ui.outbox[0..left], self.ui.outbox[taken..self.ui.outbox_len]);
+        self.ui.outbox_len = left;
+        while (self.out_len > 0) {
+            const sent = sys.check(linux.sendto(0, &self.out, self.out_len, linux.MSG.NOSIGNAL | linux.MSG.DONTWAIT, null, 0)) catch |err| switch (err) {
+                error.Interrupted => continue,
+                error.WouldBlock => return,
+                else => {
+                    // The sound process is gone. The read side sees it and ends the window.
+                    self.out_len = 0;
+                    return;
+                },
+            };
+            std.mem.copyForwards(u8, self.out[0 .. self.out_len - sent], self.out[sent..self.out_len]);
+            self.out_len -= sent;
+        }
     }
 
     fn serve(self: *Window) !void {
@@ -735,12 +798,18 @@ const Window = struct {
             if (self.repeat_key != null) timeout = @min(timeout, self.repeat_at -| sys.monoNs());
             var fds: [2]linux.pollfd = .{
                 .{ .fd = self.conn.fd, .events = linux.POLL.IN | if (blocked) @as(i16, linux.POLL.OUT) else 0, .revents = 0 },
-                .{ .fd = 0, .events = linux.POLL.IN, .revents = 0 },
+                .{ .fd = 0, .events = linux.POLL.IN | if (self.out_len > 0) @as(i16, linux.POLL.OUT) else 0, .revents = 0 },
             };
-            if (timeout > 0) try sys.poll(&fds, timeout);
-            if (fds[0].revents != 0) while (try self.conn.fill()) {
-                while (try self.conn.next()) |m| try self.handle(m);
-            };
+            // Even when a frame is already due: input and frame callbacks must never wait behind drawing.
+            try sys.poll(&fds, timeout);
+            // Bounded, so a compositor sending without pause can't keep the sound process's news and
+            // the next frame waiting. What it hasn't read stays in the socket and wakes the next poll.
+            if (fds[0].revents != 0) {
+                var fills: usize = 0;
+                while (fills < 8 and try self.conn.fill()) : (fills += 1) {
+                    while (try self.conn.next()) |m| try self.handle(m);
+                }
+            }
             if (fds[1].revents != 0) self.link.fill();
         }
     }

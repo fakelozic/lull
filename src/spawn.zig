@@ -87,6 +87,8 @@ pub fn spawn(path: [*:0]const u8, argv: []const [*:0]const u8, options: Options)
     }
     sys.close(report[1]);
     const pid: pid_t = @intCast(forked);
+    // Waits for the exec itself, as posix_spawn does: the child makes only system calls before it,
+    // so this lasts as long as execve of a program that is already running here.
     var errno: u32 = 0;
     const got = while (true) break sys.read(report[0], std.mem.asBytes(&errno)) catch |err| switch (err) {
         error.Interrupted => continue,

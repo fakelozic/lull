@@ -13,7 +13,7 @@ import time
 sys.path.insert(0, os.path.dirname(__file__))
 import desk  # noqa: E402  (refuses to run outside the sandbox)
 from desk import GLib, Gio, bus, np  # noqa: E402
-from window_e2e import (LULL, NAME, OBJECT, OUT, PLAYER, RAIN, RATE, STATE, check, count, fresh, log_events,  # noqa: E402
+from window_e2e import (LULL, NAME, OBJECT, OUT, PLAYER, RAIN, RATE, STATE, check, count, focused, fresh, log_events,  # noqa: E402
                         method, pss_mb, prop, results, set_prop, ticks, wait_for, window_pid, TICKS, LOGS)
 
 KDE_ENV = {**os.environ, "QT_QUICK_BACKEND": "software", "LIBGL_ALWAYS_SOFTWARE": "1", "QT_QPA_PLATFORM": "wayland"}
@@ -99,10 +99,11 @@ def activate(pid):
 
 
 def focus_window(d):
+    """Clicks the window and waits until lull knows it has focus: a busy machine can take a moment."""
     found = desk.find_window(d.shot())
     if found:
         d.click(found[0] + 200, found[1] + 250)
-    time.sleep(0.3)
+        wait_for(focused, 5)
     return found
 
 

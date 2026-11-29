@@ -155,6 +155,9 @@ pub const Ui = struct {
     focus: Focus = .none,
     hover: Hit = .none,
     pressed: Hit = .none,
+    /// The list shown when a row was pressed. A row of a list that has since been replaced is not
+    /// the row under the pointer any more, so its release is no click.
+    pressed_list: u64 = 0,
     seek: Drag = .{},
     volume: Drag = .{},
     /// How far the list is scrolled, in pixels.
@@ -196,7 +199,7 @@ pub const Ui = struct {
                 self.cursor = @min(self.cursor, self.row_count -| 1);
                 self.scroll = std.math.clamp(self.scroll, 0, self.maxScroll());
             },
-            .levels => return,
+            .levels, .grant => return,
         }
         self.dirty = true;
     }
@@ -379,6 +382,7 @@ pub const Ui = struct {
     pub fn press(self: *Ui, x: f32, y: f32) void {
         const where = self.hitAt(x, y);
         self.pressed = where;
+        self.pressed_list = self.list;
         self.dirty = true;
         switch (where) {
             // Closes the list without also pressing what was under it.
@@ -415,7 +419,7 @@ pub const Ui = struct {
         // A click happens on release inside what was pressed, so sliding off cancels.
         switch (self.pressed) {
             .play => if (where.eql(.play)) self.toggle(),
-            .row => |i| if (where.eql(.{ .row = i })) self.choose(i),
+            .row => |i| if (where.eql(.{ .row = i }) and self.list == self.pressed_list) self.choose(i),
             else => {},
         }
         self.pressed = .none;
@@ -817,6 +821,23 @@ test "sounds list" {
     try testing.expect(!ui.sheet_open);
 }
 
+test "a row pressed, then replaced by a new list before release, is no click" {
+    var ui = rainUi(.paused);
+    var buf: [8]link.Request = undefined;
+    click(&ui, 300, 327);
+    ui.receive(link.ToWindow.decode("M\t7\t5100\t0\tOcean\t28813\t0\t" ++ rain).?);
+    _ = taken(&ui, &buf);
+    ui.pointerMoved(120, 185);
+    ui.press(120, 185);
+    // The list is refreshed under the pointer: row 0 is another sound now.
+    ui.receive(link.ToWindow.decode("M\t8\t2400\t0\tBrown noise\t5100\t0\tOcean").?);
+    ui.release(120, 185);
+    try testing.expectEqual(@as(usize, 0), taken(&ui, &buf).len);
+    // A fresh press on the new list works.
+    click(&ui, 120, 185);
+    try testing.expectEqualDeep(@as([]const link.Request, &.{.{ .open = .{ .list = 8, .row = 0 } }}), taken(&ui, &buf));
+}
+
 test "old snapshots never undo a press" {
     var ui = rainUi(.paused);
     click(&ui, 56, 480);
@@ -892,4 +913,60 @@ test "draws every state" {
     try shot(&empty, "empty", ring);
     empty.showSheet(true);
     try shot(&empty, "empty-sheet", ring);
+}
+
+test "fuzz: nothing the sound process sends can crash the window" {
+    const fuzz = @import("../fuzz.zig");
+    const fonts_mod = @import("fonts.zig");
+    var rng = fuzz.Rng.init(0x77696e64);
+    var body: []const u8 = undefined;
+    const fonts = fonts_mod.load(&body);
+    const ring = try testing.allocator.alloc(u32, 300 * 300);
+    defer testing.allocator.free(ring);
+    @memset(ring, ground.pixel());
+    // Room for the window at 3x.
+    const pixels = try testing.allocator.alloc(u32, 1080 * 1620);
+    defer testing.allocator.free(pixels);
+    const samples = [_][]const u8{
+        "S\t2\t0\t2846\t28813\t45\t3",
+        "S\t0\t5\t0\t0\t0\t0",
+        // At the limit of what is accepted, and past it.
+        "S\t1\t0\t4294967296\t4294967296\t100\t18446744073709551615",
+        "S\t1\t0\t18446744073709551615\t18446744073709551615\t45\t1",
+        "G\t18446744073709551615",
+        "T\t" ++ rain,
+        "T\t\u{96e8}\u{306e}\u{97f3} \u{1f327}\u{fe0f} " ++ "very long name very long name very long name very long name very long name very long name very long name very long name very long name very long name very long name very long name very long name very long name very long name very long name very long name very long name very long name very long name ",
+        "M\t7\t5100\t0\tOcean Waves\t28813\t1\t" ++ rain ++ "\t0\t0\tBroken download\t2400\t0\tBrown noise",
+        "M\t1",
+        "M\t2\t\t\t\t",
+        "M\t3\t99999999999999999999\t1\tx",
+        "L\t120\t" ++ "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "L\t0\t" ++ "000000000000000000000000000000000000000000000000000000000000000000000000000",
+    };
+    var line_buf: [4096]u8 = undefined;
+    var ui: Ui = .{};
+    for (0..fuzz.rounds * 20) |round| {
+        const line = rng.text(&line_buf, &samples);
+        if (link.ToWindow.decode(line)) |message| ui.receive(message);
+        // And the person, at the same time.
+        const x: f32 = @floatFromInt(@as(i32, @intCast(rng.below(420))) - 30);
+        const y: f32 = @floatFromInt(@as(i32, @intCast(rng.below(600))) - 30);
+        switch (rng.below(8)) {
+            0 => ui.pointerMoved(x, y),
+            1 => ui.press(x, y),
+            2 => ui.release(x, y),
+            3 => ui.wheel(x, y, @floatFromInt(@as(i32, @intCast(rng.below(400))) - 200)),
+            4 => ui.key(rng.pick(Key, &.{ .left, .right, .up, .down, .space, .enter, .escape, .tab, .backtab, .quit }), rng.boolean()),
+            5 => ui.pointerLeft(),
+            else => {},
+        }
+        ui.outbox_len = 0;
+        if (round % 97 == 0) {
+            const scale = rng.pick(f32, &.{ 1, 1.25, 1.5, 2, 3 });
+            const w: usize = @intFromFloat(@round(360 * scale));
+            const h: usize = @intFromFloat(@round(540 * scale));
+            var c: Canvas = .{ .pixels = pixels[0 .. w * h], .width = w, .height = h, .scale = scale, .clip = .{ .x1 = @intCast(w), .y1 = @intCast(h) } };
+            ui.draw(&c, &fonts, ring, 300);
+        }
+    }
 }

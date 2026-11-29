@@ -481,6 +481,7 @@ def restart_loop():
     (run_home / "Music" / "rain.opus").write_bytes(FIXTURE.read_bytes())
     env = {**BASE, "HOME": str(run_home), "XDG_STATE_HOME": str(run_home / "state")}
     bad = []
+    killed = 0
     began = time.monotonic()
     for index in range(100):
         proc = subprocess.Popen([LULL, "--no-window", "--play"], env=env, stdin=subprocess.PIPE,
@@ -491,12 +492,21 @@ def restart_loop():
         else:
             proc.send_signal(signal.SIGTERM)
         code = proc.wait(10)
-        if code not in (0, -9):
+        # -15: the signal came in the first moments, before lull took SIGTERM over, as it would for
+        # any program. Nothing is written before that, which the marker count below holds it to.
+        if code not in (0, -9, -15):
             bad.append(f"run {index} exit {code}")
+        killed += code == -9
     took = time.monotonic() - began
     state = (run_home / "state/lull/state").read_bytes()
     if not state.startswith(b"lull-state 1\n"):
         bad.append("state damaged")
+    # Only a SIGKILL can leave a run's marker behind: one SIGTERM did would be a real gap.
+    died = 0
+    for path in (run_home / "state/lull/logs").glob("*.log"):
+        died += path.read_text(errors="replace").count('"event":"app.previous_run_died"')
+    if died > killed:
+        bad.append(f"{died} runs left their marker, but only {killed} were killed")
     ok = not bad
     results.append(("100-restarts", ok, 0.0, 0.0))
     print(f"{'PASS' if ok else 'FAIL'}  {'100-restarts':<26} {took:.1f} s total {' '.join(bad)}", flush=True)

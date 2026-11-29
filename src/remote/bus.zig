@@ -70,13 +70,18 @@ const Bus = struct {
     tokens: [most_tokens]mod.Token = undefined,
     token_count: usize = 0,
     scrolled: i32 = 0,
-    pending: [16]struct { serial: u32, what: Pending } = undefined,
+    pending: [16]struct { serial: u32, what: Pending, watcher: u32 } = undefined,
     pending_count: usize = 0,
+    /// lull's name was given up, as it shuts down.
+    released: bool = false,
+    /// Goes up each time the tray's watcher comes or goes. An answer from an earlier one says
+    /// nothing about the watcher there is now.
+    watcher: u32 = 0,
 
     fn expect(self: *Bus, serial: ?u32, what: Pending) void {
         const s = serial orelse return;
         if (self.pending_count == self.pending.len) return;
-        self.pending[self.pending_count] = .{ .serial = s, .what = what };
+        self.pending[self.pending_count] = .{ .serial = s, .what = what, .watcher = self.watcher };
         self.pending_count += 1;
     }
 
@@ -85,7 +90,7 @@ const Bus = struct {
     }
 
     fn ask(self: *Bus, a: Ask) void {
-        self.remote.ask(a);
+        _ = self.remote.ask(a);
     }
 
     fn playing(h: *const Held) bool {
@@ -109,8 +114,9 @@ pub fn serve(remote: *Remote) void {
     icon.draw(&Icons.paused, false);
     const c = &bus.conn;
     _ = c.call(dbus_name, dbus_path, dbus_name, "Hello", "", .{});
-    // 4: don't queue. A second owner would mean a second lull, which the lock already prevents.
-    bus.expect(c.call(dbus_name, dbus_path, dbus_name, "RequestName", "su", .{ mod.name, @as(u32, 4) }), .mpris_name);
+    // 0: queue. The lock already keeps a second lull out, but a relaunch during the last one's fade
+    // gets the lock just before that one lets go of the name; queued, it gets the name then.
+    bus.expect(c.call(dbus_name, dbus_path, dbus_name, "RequestName", "su", .{ mod.name, @as(u32, 0) }), .mpris_name);
     bus.tray_name_len = (std.fmt.bufPrint(&bus.tray_name, "org.kde.StatusNotifierItem-{d}-1", .{linux.getpid()}) catch unreachable).len;
     bus.expect(c.call(dbus_name, dbus_path, dbus_name, "RequestName", "su", .{ bus.trayName(), @as(u32, 4) }), .tray_name);
     _ = c.call(dbus_name, dbus_path, dbus_name, "AddMatch", "s", .{"type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.kde.StatusNotifierWatcher'"});
@@ -127,23 +133,30 @@ pub fn serve(remote: *Remote) void {
 
 fn loop(bus: *Bus) !void {
     const c = &bus.conn;
+    var more = false;
     while (true) {
         var fds = [_]linux.pollfd{
             .{ .fd = c.fd, .events = linux.POLL.IN | if (c.wantsWrite()) @as(i16, linux.POLL.OUT) else 0, .revents = 0 },
             .{ .fd = bus.remote.nudge_fd, .events = linux.POLL.IN, .revents = 0 },
         };
-        try sys.poll(&fds, 60 * std.time.ns_per_s);
+        // Whole messages already read wait in the buffer: come straight back for them.
+        try sys.poll(&fds, if (more) 0 else 60 * std.time.ns_per_s);
         if (fds[0].revents & (linux.POLL.HUP | linux.POLL.ERR) != 0 and fds[0].revents & linux.POLL.IN == 0) return error.Closed;
         if (fds[0].revents & linux.POLL.OUT != 0) try c.flush();
-        if (fds[0].revents & linux.POLL.IN != 0) {
-            _ = try c.fill();
+        if (fds[0].revents & linux.POLL.IN != 0) _ = try c.fill();
+        if (fds[0].revents & linux.POLL.IN != 0 or more) {
             var handled: usize = 0;
-            while (handled < calls_per_wake) : (handled += 1) {
-                const m = (try c.next()) orelse break;
+            more = while (handled < calls_per_wake) : (handled += 1) {
+                const m = (try c.next()) orelse break false;
                 handle(bus, &m);
-            }
+            } else true;
         }
         if (fds[1].revents != 0) sys.drain(bus.remote.nudge_fd);
+        answerLaunches(bus);
+        if (!bus.released and bus.remote.stopping_now.load(.monotonic)) {
+            bus.released = true;
+            _ = c.call(dbus_name, dbus_path, dbus_name, "ReleaseName", "s", .{mod.name});
+        }
         follow(bus);
         try c.flush();
     }
@@ -257,7 +270,8 @@ fn register(bus: *Bus) void {
 fn handle(bus: *Bus, m: *const wire.Message) void {
     switch (m.kind) {
         .reply, .failure => answered(bus, m),
-        .signal => if (m.is(dbus_name, "NameOwnerChanged")) ownerChanged(bus, m),
+        // Only the bus itself says who owns a name: anyone can send a signal that looks like it.
+        .signal => if (m.is(dbus_name, "NameOwnerChanged") and std.mem.eql(u8, m.sender, dbus_name)) ownerChanged(bus, m),
         .call => call(bus, m) catch |err| switch (err) {
             error.BadMessage, error.TooBig => bus.conn.fail(m, err_invalid_args, "arguments of the wrong type"),
         },
@@ -270,14 +284,19 @@ fn answered(bus: *Bus, m: *const wire.Message) void {
         if (p.serial == m.reply_serial) break i;
     } else return;
     const what = bus.pending[index].what;
+    const watcher = bus.pending[index].watcher;
+    // Only the bus answers for itself. Calls to others may be answered by them, or failed by the bus.
+    if ((what == .mpris_name or what == .tray_name) and !std.mem.eql(u8, m.sender, dbus_name)) return;
     bus.pending[index] = bus.pending[bus.pending_count - 1];
     bus.pending_count -= 1;
     const failed = m.kind == .failure;
+    if (what == .register and watcher != bus.watcher) return;
     switch (what) {
         .mpris_name, .tray_name => {
             var r = m.body();
             const result = if (failed) 0 else r.uint32() catch 0;
-            if (result != 1 and result != 4) log.warnf("remote.name_taken", "{s}: {s}", .{ if (what == .mpris_name) mod.name else bus.trayName(), if (failed) m.error_name else "owned by another" });
+            // 1 owner, 2 queued (it comes when the last lull lets go), 4 already ours.
+            if (result != 1 and result != 2 and result != 4) log.warnf("remote.name_taken", "{s}: {s}", .{ if (what == .mpris_name) mod.name else bus.trayName(), if (failed) m.error_name else "owned by another" });
         },
         .register => if (failed) {
             bus.remote.tray_online.store(false, .monotonic);
@@ -295,6 +314,7 @@ fn ownerChanged(bus: *Bus, m: *const wire.Message) void {
     const old = r.string() catch return;
     const new = r.string() catch return;
     if (!std.mem.eql(u8, name, watcher_name)) return;
+    bus.watcher +%= 1;
     if (new.len == 0) {
         bus.remote.tray_online.store(false, .monotonic);
         log.warn("tray.offline", "the tray went away. Waiting for it");
@@ -532,8 +552,21 @@ fn controlCall(bus: *Bus, m: *const wire.Message) wire.Error!void {
         if (!mod.insideMusic(file, bus.remote.music.slice(), &path)) return c.fail(m, err_access_denied, "only sounds inside ~/Music");
         launch.file = path;
     }
-    bus.ask(.{ .launch = launch });
-    c.replyEmpty(m);
+    // The answer is main's, once it has really taken the launch (see `answerLaunches`). Told no,
+    // or hearing nothing, the second lull waits for this one to go and starts afresh.
+    if (m.wantsReply()) launch.caller = .from(m.sender, m.serial);
+    if (!bus.remote.ask(.{ .launch = launch })) return c.fail(m, err_failed, "busy, try again");
+}
+
+/// Passes on main's answers to second launches.
+fn answerLaunches(bus: *Bus) void {
+    while (bus.remote.answers.pop()) |a| {
+        if (a.taken) {
+            bus.conn.replyEmptyTo(a.caller.sender(), a.caller.serial);
+        } else {
+            bus.conn.failTo(a.caller.sender(), a.caller.serial, err_failed, "shutting down");
+        }
+    }
 }
 
 /// What became of handing a launch over.
@@ -799,6 +832,7 @@ fn menuCall(bus: *Bus, m: *const wire.Message) wire.Error!void {
         var ids: [8]i32 = undefined;
         var count: usize = 0;
         const end = try r.arrayEnd(4);
+        const asked_for_all = r.pos == end;
         while (r.pos < end) {
             const id = try r.int32();
             if (count < ids.len and id >= 0 and id <= 4) {
@@ -807,7 +841,7 @@ fn menuCall(bus: *Bus, m: *const wire.Message) wire.Error!void {
             }
         }
         const names = try readNames(&r, &names_buf);
-        if (end == r.pos and count == 0) {
+        if (asked_for_all) {
             for (0..5) |id| {
                 ids[count] = @intCast(id);
                 count += 1;
@@ -1072,4 +1106,215 @@ test "the menu's layout and the tray's properties fit and parse" {
     r = .{ .data = buf[0..w.len], .pos = 0 };
     try r.skip("a{sv}");
     try testing.expectEqual(w.len, r.pos);
+}
+
+// ---- fuzzing: anything any program on the session bus can send ----
+
+const fuzz = @import("../fuzz.zig");
+
+const fuzz_words = [_][]const u8{
+    "",                                           "org.mpris.MediaPlayer2",  "org.mpris.MediaPlayer2.Player",   "org.kde.StatusNotifierItem",
+    "com.canonical.dbusmenu",                     "local.lull.Control1",     "org.freedesktop.DBus.Properties", "Volume",
+    "Rate",                                       "PlaybackStatus",          "Metadata",                        "Position",
+    "Identity",                                   "LoopStatus",              "Shuffle",                         "IconPixmap",
+    "ToolTip",                                    "Id",                      "Title",                           "Status",
+    "label",                                      "enabled",                 "visible",                         "children-display",
+    "vertical",                                   "horizontal",              "clicked",                         "hovered",
+    "opened",                                     "closed",                  "file:///etc/passwd",              "file:///tmp/a.opus",
+    "file:///nonexistent/Music/../../etc/passwd", "file://localhost/x.opus", "file:///%2e%2e/%00",              "http://example.invalid/a.opus",
+    "/org/mpris/MediaPlayer2",                    "/local/lull/track/1",     "/local/lull/track/99",            "/StatusNotifierItem",
+    "/MenuBar",                                   "/",                       "token-123",                       "\x00\xff\xfe",
+    "org.kde.StatusNotifierWatcher",              ":1.42",                   "org.freedesktop.DBus",            "NameOwnerChanged",
+};
+
+const fuzz_members = [_][3][]const u8{
+    .{ "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2", "Raise" },
+    .{ "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2", "Quit" },
+    .{ "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Next" },
+    .{ "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Previous" },
+    .{ "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Pause" },
+    .{ "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "PlayPause" },
+    .{ "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Stop" },
+    .{ "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Play" },
+    .{ "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Seek" },
+    .{ "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "SetPosition" },
+    .{ "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "OpenUri" },
+    .{ "/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Properties", "Get" },
+    .{ "/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Properties", "GetAll" },
+    .{ "/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Properties", "Set" },
+    .{ "/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Introspectable", "Introspect" },
+    .{ "/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Peer", "Ping" },
+    .{ "/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Peer", "GetMachineId" },
+    .{ "/org/mpris/MediaPlayer2", "local.lull.Control1", "Show" },
+    .{ "/StatusNotifierItem", "org.kde.StatusNotifierItem", "ContextMenu" },
+    .{ "/StatusNotifierItem", "org.kde.StatusNotifierItem", "Activate" },
+    .{ "/StatusNotifierItem", "org.kde.StatusNotifierItem", "SecondaryActivate" },
+    .{ "/StatusNotifierItem", "org.kde.StatusNotifierItem", "Scroll" },
+    .{ "/StatusNotifierItem", "org.kde.StatusNotifierItem", "ProvideXdgActivationToken" },
+    .{ "/StatusNotifierItem", "org.freedesktop.DBus.Properties", "Get" },
+    .{ "/StatusNotifierItem", "org.freedesktop.DBus.Properties", "GetAll" },
+    .{ "/StatusNotifierItem", "org.freedesktop.DBus.Introspectable", "Introspect" },
+    .{ "/MenuBar", "com.canonical.dbusmenu", "GetLayout" },
+    .{ "/MenuBar", "com.canonical.dbusmenu", "GetGroupProperties" },
+    .{ "/MenuBar", "com.canonical.dbusmenu", "GetProperty" },
+    .{ "/MenuBar", "com.canonical.dbusmenu", "Event" },
+    .{ "/MenuBar", "com.canonical.dbusmenu", "EventGroup" },
+    .{ "/MenuBar", "com.canonical.dbusmenu", "AboutToShow" },
+    .{ "/MenuBar", "com.canonical.dbusmenu", "AboutToShowGroup" },
+    .{ "/MenuBar", "org.freedesktop.DBus.Properties", "GetAll" },
+    .{ "/nowhere", "org.example.Nothing", "Nothing" },
+};
+
+const fuzz_signatures = [_][]const u8{
+    "",     "s",     "x",    "ss",      "ssv",  "ox",   "ii",                                "is", "iias", "aias",  "isvu", "a(isvu)", "ai",
+    "sbxs", "d",     "u",    "b",       "as",   "v",    "i",                                 "o",  "sv",   "a{sv}", "(ii)", "aai",     "y",
+    "sbx",  "sbxss", "iiii", "a(iiay)", "asas", "vvvv", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaai",
+};
+
+/// Writes values for `sig` (one complete type at its start) and returns how much of `sig` it used.
+fn fuzzValue(w: *wire.Writer, sig: []const u8, rng: *fuzz.Rng, depth: usize) usize {
+    if (sig.len == 0) return 0;
+    var buf: [300]u8 = undefined;
+    switch (sig[0]) {
+        'y' => w.byte(rng.random().int(u8)),
+        'b' => w.boolean(rng.boolean()),
+        'i' => w.int32(rng.edgy(i32)),
+        'u' => w.uint32(rng.edgy(u32)),
+        'x' => w.int64(rng.edgy(i64)),
+        'd' => w.double(rng.pick(f64, &.{ 0, 1, -1, 0.45, 7.0, 1e300, -1e300, std.math.nan(f64), std.math.inf(f64), -std.math.inf(f64), 1e-310 })),
+        's', 'o' => w.string(rng.text(&buf, &fuzz_words)),
+        'g' => w.signature(rng.pick([]const u8, &fuzz_signatures)),
+        'v' => {
+            const inner = if (depth > 3) "i" else rng.pick([]const u8, &.{ "s", "d", "i", "x", "b", "as", "u", "o", "v", "ai", "a()", "a{}", "()", "a{sv}", "aa()" });
+            w.variant(inner);
+            _ = fuzzValue(w, inner, rng, depth + 1);
+        },
+        'a' => {
+            const element = sig[1..];
+            const one = wire.singleLength(element);
+            const array = w.beginArray(if (element.len > 0) wire.alignOf(element) else 1);
+            const count = if (depth > 3) 0 else rng.below(if (rng.chance(3)) 200 else 5);
+            for (0..count) |_| {
+                if (element.len > 0 and element[0] == '{') {
+                    w.beginStruct();
+                    _ = fuzzValue(w, element[1..], rng, depth + 1);
+                    _ = fuzzValue(w, element[1 + wire.singleLength(element[1..]) ..], rng, depth + 1);
+                } else _ = fuzzValue(w, element, rng, depth + 1);
+            }
+            w.endArray(array);
+            return 1 + one;
+        },
+        '(' => {
+            w.beginStruct();
+            var at: usize = 1;
+            while (at < sig.len and sig[at] != ')') {
+                const used = fuzzValue(w, sig[at..], rng, depth + 1);
+                if (used == 0) break;
+                at += used;
+            }
+            return wire.singleLength(sig);
+        },
+        else => return 1,
+    }
+    return 1;
+}
+
+test "fuzz: nothing a bus peer sends can crash the bus thread" {
+    var rng = fuzz.Rng.init(0x6c756c6c);
+    const pair = try sys.socketPair();
+    // pair[0] belongs to the connection, which closes it.
+    defer sys.close(pair[1]);
+    try sys.setNonblocking(pair[0], true);
+    try sys.setNonblocking(pair[1], true);
+    var remote: Remote = .{ .wake_fd = try sys.eventFd(), .nudge_fd = try sys.eventFd(), .music = try sys.Path.from("/nonexistent/Music") };
+    defer sys.close(remote.wake_fd);
+    defer sys.close(remote.nudge_fd);
+    remote.asks.wake_fd = remote.wake_fd;
+    remote.update(.{ .playback = .playing, .title = "Rain on Window", .detail = "with thunder", .track = 1, .position = 48_000 * 60, .total = 48_000 * 3600, .volume = 45 }, false);
+    const S = struct {
+        var bus: Bus = undefined;
+    };
+    S.bus = .{ .remote = &remote };
+    const bus = &S.bus;
+    bus.conn.out = try std.heap.c_allocator.alloc(u8, 512 * 1024);
+    bus.conn.scratch = try std.heap.c_allocator.alloc(u8, 192 * 1024);
+    bus.conn.fd = pair[0];
+    defer bus.conn.close();
+    bus.tray_name_len = (std.fmt.bufPrint(&bus.tray_name, "org.kde.StatusNotifierItem-1-1", .{}) catch unreachable).len;
+    icon.draw(&Icons.playing, true);
+    icon.draw(&Icons.paused, false);
+    register(bus);
+    bus.expect(7, .mpris_name);
+    bus.expect(8, .notify);
+
+    var message: [40 * 1024]u8 align(8) = undefined;
+    var drain: [64 * 1024]u8 = undefined;
+    // Out here: the signature is used for the whole round.
+    var sig_buf: [16]u8 = undefined;
+    for (0..fuzz.rounds * 20) |round| {
+        var w: wire.Writer = .{ .buf = &message };
+        const kind: wire.Kind = switch (rng.below(20)) {
+            0 => .reply,
+            1 => .failure,
+            2 => .signal,
+            3 => @fromBackingInt(@intCast(rng.random().int(u8))),
+            else => .call,
+        };
+        const target = rng.pick([3][]const u8, &fuzz_members);
+        const sig = if (rng.chance(90)) rng.pick([]const u8, &fuzz_signatures) else rng.text(&sig_buf, &.{ "s", "a{", "(", ")", "v", "aaa" });
+        const flags: u8 = if (rng.chance(30)) wire.no_reply else 0;
+        var name_buf: [80]u8 = undefined;
+        wire.begin(&w, kind, flags, @intCast(1 + rng.below(1000)), .{
+            .path = if (kind == .call or kind == .signal) (if (rng.chance(95)) target[0] else rng.text(&name_buf, &fuzz_words)) else null,
+            .interface = if (rng.chance(95)) target[1] else null,
+            .member = if (kind == .signal) (if (rng.chance(50)) "NameOwnerChanged" else target[2]) else target[2],
+            .reply_serial = if (kind == .reply or kind == .failure) @intCast(rng.below(40)) else null,
+            .error_name = if (kind == .failure) "org.freedesktop.DBus.Error.Failed" else null,
+            .signature = sig,
+        });
+        var at: usize = 0;
+        while (at < sig.len) {
+            const used = fuzzValue(&w, sig[at..], &rng, 0);
+            if (used == 0) break;
+            at += used;
+        }
+        if (w.overflow) continue;
+        wire.finish(&w);
+        const bytes = rng.damage(&message, w.len);
+        if (wire.parse(bytes)) |m| handle(bus, &m) else |_| {}
+        // Main's side: take what was asked for, as main would, and move the state on.
+        while (remote.take()) |_| {}
+        if (round % 64 == 0) {
+            remote.update(.{ .playback = rng.pick(link.Playback, &.{ .playing, .paused, .waiting, .empty }), .title = "T", .detail = "", .track = rng.below(3), .position = rng.below(1 << 30), .total = rng.below(1 << 31), .volume = @intCast(rng.below(101)) }, rng.boolean());
+            follow(bus);
+        }
+        c_flush: {
+            bus.conn.flush() catch break :c_flush;
+        }
+        while (true) {
+            const got = sys.read(pair[1], &drain) catch break;
+            if (got == 0) break;
+        }
+    }
+}
+
+test "a late failure from the tray watcher that went away leaves the new one's tray online" {
+    var remote: Remote = .{ .wake_fd = -1, .nudge_fd = -1, .music = .{} };
+    remote.tray_online.store(true, .monotonic);
+    var bus: Bus = .{ .remote = &remote };
+    bus.expect(5, .register);
+    // A new watcher came, and lull registered with it again.
+    bus.watcher += 1;
+    bus.expect(6, .register);
+    var buf: [256]u8 align(8) = undefined;
+    var w: wire.Writer = .{ .buf = &buf };
+    wire.begin(&w, .failure, wire.no_reply, 1, .{ .reply_serial = 5, .error_name = "org.freedesktop.DBus.Error.NoReply", .signature = "s" });
+    w.string("the old one never answered");
+    wire.finish(&w);
+    const m = try wire.parse(buf[0..w.len]);
+    answered(&bus, &m);
+    try std.testing.expect(remote.tray_online.load(.monotonic));
+    // The answer for the watcher there is now still counts.
+    try std.testing.expectEqual(@as(usize, 1), bus.pending_count);
+    try std.testing.expectEqual(@as(u32, 6), bus.pending[0].serial);
 }

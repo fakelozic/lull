@@ -44,6 +44,12 @@ def saved(field="position"):
     return int(re.search(rf"{field}=(\d+)".encode(), STATE.read_bytes())[1])
 
 
+def focused():
+    """lull knows its window has focus."""
+    states = [e["detail"] for e in log_events() if e["event"] == "window.focus"]
+    return bool(states) and states[-1] == "focused=true"
+
+
 def log_events():
     events = []
     for f in sorted(LOGS.glob("*.log")):
@@ -246,7 +252,7 @@ def main():
         labels = [child[1].get("label", "-") for child in layout[2]]
         check("the tray menu", labels == ["Play", "Open lull", "-", "Quit"], str(labels))
         d.click(*at(200, 250))
-        time.sleep(0.3)
+        wait_for(focused, 5)
         method("ProvideXdgActivationToken", GLib.Variant("(s)", ("test-token",)), "org.kde.StatusNotifierItem",
                "/StatusNotifierItem", item)
         method("Activate", GLib.Variant("(ii)", (0, 0)), "org.kde.StatusNotifierItem", "/StatusNotifierItem", item)
@@ -304,7 +310,7 @@ def main():
     check("MPRIS Quit quits", code == 0, f"exit {code}")
 
     problems = [e for e in log_events() if e["level"] in ("warn", "error") and e["event"] not in
-                ("window.crashed", "window.restarted", "tray.offline")]
+                ("window.crashed", "window.ended", "window.restarted", "tray.offline")]
     check("no unexpected warnings", not problems, "; ".join(f"{e['event']}: {e['detail']}" for e in problems[:5]))
     fake.terminate()
     print(f"\n{sum(results)}/{len(results)} passed, in {time.time() - started:.0f} s")

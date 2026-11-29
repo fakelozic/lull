@@ -87,6 +87,22 @@ pub const Rows = struct {
     }
 };
 
+/// Longer than any sound lasts (136 years). Times past it are refused when read, so everything
+/// that works with times, the window's sliders and seeks included, can count on them fitting.
+pub const most_seconds: u64 = 1 << 32;
+
+/// The window's size in logical pixels.
+pub const window_width: u32 = 360;
+pub const window_height: u32 = 540;
+
+/// Bytes of pixels a window keeps when it draws at `scale` (in 120ths): its canvas and two shared
+/// buffers for the compositor. Both processes size memory with this, so they agree on it.
+pub fn pixelBytes(scale: u32) usize {
+    const w: usize = (window_width * scale + 60) / 120;
+    const h: usize = (window_height * scale + 60) / 120;
+    return w * h * 4 * 3;
+}
+
 /// From the sound process to the window.
 pub const ToWindow = union(enum) {
     status: Status,
@@ -96,6 +112,8 @@ pub const ToWindow = union(enum) {
     sounds: struct { list: u64, rows: Rows },
     /// Levels, to show once `delay_ms` has passed and they are heard.
     levels: struct { delay_ms: u16, levels: Levels },
+    /// More bytes the window may keep for pixels. A grant only ever grows.
+    grant: usize,
 
     /// Reads a line without its newline. Null if malformed. Strings point into `line`.
     pub fn decode(line: []const u8) ?ToWindow {
@@ -107,6 +125,7 @@ pub const ToWindow = union(enum) {
             s.problem = std.enums.fromInt(Problem, number(u8, parts.next()) orelse return null) orelse return null;
             s.seconds = number(u64, parts.next()) orelse return null;
             s.total = number(u64, parts.next()) orelse return null;
+            if (s.seconds > most_seconds or s.total > most_seconds) return null;
             s.volume = number(u8, parts.next()) orelse return null;
             if (s.volume > 100) return null;
             s.handled = number(u64, parts.next()) orelse return null;
@@ -122,6 +141,11 @@ pub const ToWindow = union(enum) {
             const list = number(u64, parts.next()) orelse return null;
             const rest: ?[]const u8 = if (parts.index) |at| line[at..] else null;
             return .{ .sounds = .{ .list = list, .rows = .{ .rest = rest } } };
+        }
+        if (std.mem.eql(u8, kind, "G")) {
+            const bytes = number(usize, parts.next()) orelse return null;
+            if (parts.next() != null) return null;
+            return .{ .grant = bytes };
         }
         if (std.mem.eql(u8, kind, "L")) {
             const delay_ms = number(u16, parts.next()) orelse return null;
@@ -143,6 +167,11 @@ pub const ToWindow = union(enum) {
 /// Writes one Status line, newline included.
 pub fn writeStatus(out: *std.Io.Writer, s: Status) std.Io.Writer.Error!void {
     try out.print("S\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\n", .{ @backingInt(s.playback), @backingInt(s.problem), s.seconds, s.total, s.volume, s.handled });
+}
+
+/// Writes one Grant line, newline included.
+pub fn writeGrant(out: *std.Io.Writer, bytes: usize) std.Io.Writer.Error!void {
+    try out.print("G\t{d}\n", .{bytes});
 }
 
 /// Writes one Title line, newline included.
@@ -310,6 +339,7 @@ fn roundTrip(message: ToWindow) !ToWindow {
         .status => |s| try writeStatus(&w, s),
         .title => |t| try writeTitle(&w, t),
         .levels => |l| try writeLevels(&w, l.delay_ms, l.levels),
+        .grant => |bytes| try writeGrant(&w, bytes),
         .sounds => unreachable,
     }
     const line = w.buffered();
@@ -318,6 +348,7 @@ fn roundTrip(message: ToWindow) !ToWindow {
 }
 
 test "every message survives the trip" {
+    try testing.expectEqual(@as(usize, 20_995_200), (try roundTrip(.{ .grant = pixelBytes(360) })).grant);
     const title = try roundTrip(.{ .title = "Rain on Window \u{2602} (8h)" });
     try testing.expectEqualStrings("Rain on Window \u{2602} (8h)", title.title);
     for (std.enums.values(Playback)) |playback| for (std.enums.values(Problem)) |problem| {
@@ -394,4 +425,25 @@ test "bytes that are not UTF-8 become U+FFFD" {
     var w: std.Io.Writer = .fixed(&buf);
     try oneLine(&w, "\xff rain \xe2\x82");
     try testing.expect(std.unicode.utf8ValidateSlice(w.buffered()));
+}
+
+test "fuzz: no line from the window can crash the sound process" {
+    const fuzz = @import("fuzz.zig");
+    var rng = fuzz.Rng.init(0x7265712e);
+    var buf: [4352]u8 = undefined;
+    const samples = [_][]const u8{ "1 hello", "2 play 1", "3 play 0", "4 seek 2846", "5 volume 45", "6 list", "7 open 4 3", "8 watch 1", "9 closed", "10 quit", "11 focused 1", "18446744073709551615 seek 18446744073709551615", "1 open 18446744073709551615 99999" };
+    for (0..fuzz.rounds * 50) |_| {
+        const line = rng.text(&buf, &samples);
+        if (Request.decode(line)) |n| {
+            var out: [64]u8 = undefined;
+            _ = n.request.encode(&out, n.number);
+        }
+        _ = ToWindow.decode(line);
+    }
+}
+
+test "times no sound can last are refused, so nothing downstream overflows" {
+    try testing.expect(ToWindow.decode("S\t1\t0\t18446744073709551615\t9\t45\t1") == null);
+    try testing.expect(ToWindow.decode("S\t1\t0\t5\t9223372036854775808\t45\t1") == null);
+    try testing.expect(ToWindow.decode("S\t1\t0\t5\t4294967296\t45\t1") != null);
 }

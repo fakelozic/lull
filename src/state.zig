@@ -6,6 +6,8 @@ const std = @import("std");
 const sys = @import("sys.zig");
 const why = @import("why.zig");
 const private_file = @import("private_file.zig");
+const sync = @import("sync.zig");
+const log = @import("log.zig");
 
 /// The volume on first launch (docs/decisions.md#volume).
 pub const default_volume: u8 = 20;
@@ -99,6 +101,83 @@ pub const Store = struct {
     }
 };
 
+/// Writes the state off main: a save syncs the disk twice, and a busy disk can take seconds over
+/// that, which main must not spend. One write runs at a time; a newer state waiting replaces an
+/// older one. The last save, at exit, is main's own, after `settle`, so its result can be reported.
+pub const Saver = struct {
+    store: Store,
+    lock: sync.Mutex = .{},
+    // Under `lock`:
+    next: ?State = null,
+    running: bool = false,
+    /// Main has gone: the thread frees the saver when it ends.
+    abandoned: bool = false,
+
+    pub fn create(store: Store) ?*Saver {
+        const self = std.heap.c_allocator.create(Saver) catch return null;
+        self.* = .{ .store = store };
+        return self;
+    }
+
+    /// Never waits for the disk.
+    pub fn post(self: *Saver, state: *const State) void {
+        self.lock.lock();
+        self.next = state.*;
+        if (self.running) return self.lock.unlock();
+        const thread = std.Thread.spawn(.{ .stack_size = 512 * 1024 }, run, .{self}) catch {
+            // No thread: write it here, late rather than never.
+            self.next = null;
+            self.lock.unlock();
+            self.store.save(state) catch log.errf("state.save_failed", "{f}", .{&why.last});
+            return;
+        };
+        thread.detach();
+        self.running = true;
+        self.lock.unlock();
+    }
+
+    /// Drops a waiting write and waits up to `ns` for one under way to end. False if it didn't.
+    pub fn settle(self: *Saver, ns: u64) bool {
+        const deadline = sys.monoNs() + ns;
+        while (true) {
+            self.lock.lock();
+            self.next = null;
+            const idle = !self.running;
+            self.lock.unlock();
+            if (idle) return true;
+            if (sys.monoNs() >= deadline) return false;
+            sys.sleepNs(5 * std.time.ns_per_ms);
+        }
+    }
+
+    /// Main is done with it. A write still under way finishes and frees it.
+    pub fn destroy(self: *Saver) void {
+        self.lock.lock();
+        if (self.running) {
+            self.abandoned = true;
+            return self.lock.unlock();
+        }
+        self.lock.unlock();
+        std.heap.c_allocator.destroy(self);
+    }
+
+    fn run(self: *Saver) void {
+        while (true) {
+            self.lock.lock();
+            const state = self.next orelse {
+                self.running = false;
+                const abandoned = self.abandoned;
+                self.lock.unlock();
+                if (abandoned) std.heap.c_allocator.destroy(self);
+                return;
+            };
+            self.next = null;
+            self.lock.unlock();
+            self.store.save(&state) catch log.errf("state.save_failed", "{f}", .{&why.last});
+        }
+    }
+};
+
 /// Takes the single-instance lock, held until the returned descriptor is closed or the process dies.
 /// `error.Usage` means another Lull holds it.
 pub fn lock(folder: []const u8) why.Error!sys.fd_t {
@@ -146,4 +225,25 @@ test "damaged state is refused" {
 test "first launch is 20 percent" {
     const state: State = .{};
     try testing.expectEqual(@as(u8, 20), state.volume);
+}
+
+test "saves off main end with the newest state, and settle leaves nothing in flight" {
+    const dir = try private_file.testing_dir.make("saver");
+    defer private_file.testing_dir.removeTree(dir.slice()) catch {};
+    const store = try Store.open(dir.slice());
+    const saver = Saver.create(store) orelse return error.OutOfMemory;
+    var state: State = .{};
+    for (1..200) |i| {
+        state.position = i * 48_000;
+        saver.post(&state);
+    }
+    try std.testing.expect(saver.settle(5 * std.time.ns_per_s));
+    saver.destroy();
+    // A waiting write may be dropped by settle; what is on disk is whole, and one of them.
+    const loaded = try store.load();
+    try std.testing.expect(loaded.position % 48_000 == 0 and loaded.position <= 199 * 48_000);
+    // Main's own last save then lands as is.
+    state.position = 7;
+    try store.save(&state);
+    try std.testing.expectEqual(@as(u64, 7), (try store.load()).position);
 }

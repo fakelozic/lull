@@ -381,15 +381,17 @@ pub const Conn = struct {
         const deadline = sys.monoNs() + 5 * std.time.ns_per_s;
         while (true) {
             while (try self.next()) |message| {
-                if (message.id == callback) {
+                // wl_callback has one event, done (0).
+                if (message.id == callback and message.opcode == 0) {
                     self.objects[callback].gone = true;
                     return;
                 }
                 try handler.handle(message);
             }
-            if (try self.fill()) continue;
+            // Checked on every turn: a server that never stops sending still runs out of time.
             const now = sys.monoNs();
             if (now >= deadline) return error.Timeout;
+            if (try self.fill()) continue;
             var fds = [_]linux.pollfd{.{ .fd = self.fd, .events = linux.POLL.IN }};
             try sys.poll(&fds, deadline - now);
         }

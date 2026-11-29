@@ -16,7 +16,7 @@ from gi.repository import Gio, GLib  # noqa: E402
 import numpy as np  # noqa: E402
 
 bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
-SCREEN_W, SCREEN_H = 1920, 1080
+SCREEN_W, SCREEN_H = (int(n) for n in os.environ.get("LULL_SCREEN", "1920x1080").split("x"))
 
 
 def call(name, path, interface, method, args=None, reply=None):

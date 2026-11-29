@@ -67,6 +67,9 @@ scripts/desktop-e2e.sh # the tray, media keys and second launches against real K
 scripts/stress.sh     # 25 attacks in terminal mode, fails at 50 MB. Silent, about 15 min
 scripts/window-stress.sh # 14 attacks with the window open, fails at 50 MB. Silent and invisible, about 12 min
 scripts/bench.sh zig=zig-out/bin/lull  # memory, CPU, wakeups, start and quit, side by side. Silent
+scripts/memory-check.sh # Valgrind memcheck, ThreadSanitizer and glibc malloc checks on both processes. Silent and invisible, about 45 min
+zig build test -Doptimize=ReleaseSafe -Dfuzz-rounds=100000 # the fuzz tests in earnest (-Dtest-filter=... picks tests)
+LULL_SCREEN=3840x2160 scripts/window-stress.sh 60 scale_3 # the window at 3x on a 4K screen, within the 50 MB budget
 ```
 
 `window-e2e.sh` uses a headless Mutter: it really draws, so the frame rate and CPU it measures are real. Pointer and keys go in through its remote desktop and pictures come out of its screen cast, so the window is used the way a person uses it. A stand-in tray and notification server on a private bus log every call lull makes. [LEARNINGS.md](LEARNINGS.md) has the side by side numbers against the Rust version.

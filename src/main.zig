@@ -83,6 +83,7 @@ fn fail(e: why.Error) u8 {
 fn run(options: config.Options) why.Error!void {
     // Before any thread starts, so every thread inherits the block.
     const stop = signals.block() catch return why.fail(.usage, "Can't watch for signals: {s}", .{sys.describe(error.Failed)});
+    defer sys.close(stop);
     const paths = try config.Paths.fromEnv();
     var run_buf: [16]u8 = undefined;
     const run_id = log.newRun(&run_buf);
@@ -142,8 +143,15 @@ fn play(options: config.Options, paths: *const config.Paths, store: state_mod.St
     var first: ?First = null;
     if (options.file != null) first = try openFirst(options, paths, &saved);
 
+    // Until the app runs, nothing else holds what is made here, so a failure gives it all back.
+    // From then on it is shared with the threads, and freed once they are done (below).
+    var running = false;
     const inbox = std.heap.c_allocator.create(app_mod.Inbox) catch return why.fail(.usage, "out of memory", .{});
     inbox.* = .{};
+    errdefer if (!running) {
+        if (inbox.queue.wake_fd >= 0) sys.close(inbox.queue.wake_fd);
+        std.heap.c_allocator.destroy(inbox);
+    };
     inbox.queue.wake_fd = sys.eventFd() catch return why.fail(.usage, "Can't make a wake-up: {s}", .{sys.describe(error.Failed)});
 
     var windowed: ?*front.Windowed = null;
@@ -152,11 +160,21 @@ fn play(options: config.Options, paths: *const config.Paths, store: state_mod.St
         terminal = Terminal.open();
     } else {
         const w = std.heap.c_allocator.create(front.Windowed) catch return why.fail(.usage, "out of memory", .{});
-        w.start(run_id, paths.token) catch |err| return why.fail(.window, "{s}", .{sys.describe(err)});
+        w.start(run_id, paths.token) catch |err| {
+            std.heap.c_allocator.destroy(w);
+            return why.fail(.window, "{s}", .{sys.describe(err)});
+        };
         windowed = w;
     }
+    errdefer if (!running) if (windowed) |w| {
+        w.putAway();
+        w.finish();
+        std.heap.c_allocator.destroy(w);
+    };
     defer terminal.close();
     const remote: ?*remote_mod.Remote = if (options.no_window) null else remote_mod.Remote.start(paths.music.slice());
+    // Second launches are told this lull is going, so they start afresh instead of handing over.
+    errdefer if (!running) if (remote) |r| r.stopping();
     if (first == null) first = try openFirst(options, paths, &saved);
 
     var app = app_mod.App.init(terminal, inbox, store, saved);
@@ -166,8 +184,15 @@ fn play(options: config.Options, paths: *const config.Paths, store: state_mod.St
     app.setProblem(first.?.problem);
     if (first.?.opened) |opened| try app.load(opened);
     app.showNow();
+    running = true;
     const result = app.run(stop, options.play);
     terminal = app.terminal;
+    // Freed, so a leak checker sees only real leaks. Every window is gone by now.
+    if (windowed) |w| std.heap.c_allocator.destroy(w);
+    if (app.audio_stopped) {
+        sys.close(inbox.queue.wake_fd);
+        std.heap.c_allocator.destroy(inbox);
+    }
     return result;
 }
 
@@ -220,6 +245,7 @@ test {
     _ = @import("link.zig");
     _ = @import("visual/colour.zig");
     _ = @import("visual/ripples.zig");
+    _ = @import("fuzz.zig");
     _ = @import("audio/spectrum.zig");
     _ = @import("font.zig");
     _ = @import("window/canvas.zig");

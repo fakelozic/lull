@@ -16,6 +16,19 @@ const startup_limit: u64 = 15 * std.time.ns_per_s;
 /// recently still means "the window was in front when the person clicked".
 const focus_grace: u64 = 400 * std.time.ns_per_ms;
 
+/// The person's limit is 50 MB for lull as a whole. The sound process takes up to 12 MB of it (it
+/// peaks near 11), 3 MB is spare, and the windows share the rest: each costs `window_base` for its
+/// code, fonts and tables, plus the grant for its pixels. A window never keeps more pixels than
+/// its grant, and a grant only grows when the memory is free, so the total can't pass the limit,
+/// even while a window that is being replaced and its successor are both alive.
+const MB = 1024 * 1024;
+const windows_budget: usize = (50 - 12 - 3) * MB;
+const window_base: usize = 5 * MB;
+/// 3x is the most a window draws at.
+const most_grant = link.pixelBytes(3 * 120);
+/// 1x: the least a window is started with.
+const least_grant = link.pixelBytes(120);
+
 /// What became of a window that went away.
 pub const After = enum {
     /// Another is starting.
@@ -43,6 +56,8 @@ pub const Windowed = struct {
     sent: ?link.Status = null,
     /// The running window is still to say hello, since this.
     starting: ?u64 = null,
+    /// A restart is waiting for leaving windows to give back their memory or their places.
+    pending: bool = false,
     /// The latest title and list, kept until a full outbox has room. Losing one would lose it for good.
     title: [600]u8 = undefined,
     title_len: usize = 0,
@@ -57,9 +72,18 @@ pub const Windowed = struct {
     }
 
     fn spawn(self: *Windowed, token: ?[]const u8) !void {
+        // Every window that is alive must have a place among the leaving when it goes, so retiring
+        // one never has to wait. With all places taken by windows that won't die, none starts.
+        _ = self.reap();
+        const alive = @as(usize, @intFromBool(self.window != null)) + @intFromBool(self.old != null);
+        if (self.leaving_count + alive + 1 > self.leaving.len) return error.Busy;
+        // What the others hold stays theirs until they are gone.
+        const free = windows_budget -| self.spent(null);
+        if (free < window_base + least_grant) return error.Busy;
+        const grant = @min(most_grant, free - window_base);
         const id = self.next_id;
         self.next_id += 1;
-        self.window = try Window.start(id, self.run[0..self.run_len], token);
+        self.window = try Window.start(id, self.run[0..self.run_len], token, grant);
         self.sent = null;
         self.title_len = 0;
         self.dropList();
@@ -73,19 +97,16 @@ pub const Windowed = struct {
         self.list = null;
     }
 
-    fn retire(self: *Windowed, window: *Window) void {
-        const leaving = window.retire() orelse return;
-        _ = self.reap();
-        if (self.leaving_count == self.leaving.len) {
-            // Too many at once: wait for the oldest rather than lose track of it.
-            self.leaving[0].finish();
-            _ = self.reap();
-        }
+    fn retire(self: *Windowed, window: *Window, by_itself: bool) void {
+        const leaving = window.retire(by_itself) orelse return;
+        // `spawn` kept a place for it.
+        std.debug.assert(self.leaving_count < self.leaving.len);
         self.leaving[self.leaving_count] = leaving;
         self.leaving_count += 1;
     }
 
-    /// Collects windows that have left. True while some are still leaving.
+    /// Collects windows that have left, and gives what they held to the window that is up.
+    /// True while some are still leaving.
     pub fn reap(self: *Windowed) bool {
         var kept: usize = 0;
         for (self.leaving[0..self.leaving_count]) |*l| {
@@ -95,12 +116,47 @@ pub const Windowed = struct {
             }
         }
         self.leaving_count = kept;
-        return kept > 0;
+        if (self.pending and self.window == null) {
+            // Cleared first: `spawn` reaps too.
+            self.pending = false;
+            self.spawn(null) catch |err| {
+                if (err == error.Busy) self.pending = true else log.errf("window.start_failed", "{s}", .{sys.describe(err)});
+            };
+        }
+        self.regrant();
+        return kept > 0 or self.pending;
     }
 
-    /// Waits for every window to be gone, at most a second each.
+    /// Memory the windows hold, `except` left out.
+    fn spent(self: *const Windowed, except: ?*const Window) usize {
+        var total: usize = 0;
+        if (self.window) |w| if (w != except) {
+            total += window_base + w.grant;
+        };
+        if (self.old) |w| if (w != except) {
+            total += window_base + w.grant;
+        };
+        for (self.leaving[0..self.leaving_count]) |l| total += window_base + l.grant;
+        return total;
+    }
+
+    /// Raises the grant of the window that is up, as far as the others leave room for.
+    fn regrant(self: *Windowed) void {
+        const w = self.window orelse return;
+        const free = windows_budget -| self.spent(w);
+        const want = @min(most_grant, free -| window_base);
+        if (want <= w.grant) return;
+        var line: [32]u8 = undefined;
+        var out: std.Io.Writer = .fixed(&line);
+        link.writeGrant(&out, want) catch return;
+        // Raised only once it is on its way: a full outbox tries again on the next reap.
+        if (w.queue(out.buffered())) w.grant = want;
+    }
+
+    /// At exit: waits for every window to be gone, two seconds in all at most.
     pub fn finish(self: *Windowed) void {
-        for (self.leaving[0..self.leaving_count]) |*l| l.finish();
+        const deadline = sys.monoNs() + 2 * std.time.ns_per_s;
+        for (self.leaving[0..self.leaving_count]) |*l| l.finish(deadline);
         self.leaving_count = 0;
         self.dropList();
     }
@@ -118,7 +174,7 @@ pub const Windowed = struct {
     pub fn saidHello(self: *Windowed) void {
         self.opened = true;
         self.starting = null;
-        if (self.old) |old| self.retire(old);
+        if (self.old) |old| self.retire(old, false);
         self.old = null;
         self.sent = null;
     }
@@ -127,7 +183,7 @@ pub const Windowed = struct {
     /// for us, so one that is already open is replaced: the new one appears, then the old one goes.
     pub fn bringUp(self: *Windowed, token: ?[]const u8) !void {
         if (self.window != null and self.starting != null) return; // One is a few milliseconds from appearing.
-        if (self.old) |older| self.retire(older);
+        if (self.old) |older| self.retire(older, false);
         self.old = null;
         const current = self.window;
         self.crash_count = 0;
@@ -140,8 +196,9 @@ pub const Windowed = struct {
 
     /// Takes the window away. All its memory comes back.
     pub fn putAway(self: *Windowed) void {
-        if (self.window) |w| self.retire(w);
-        if (self.old) |w| self.retire(w);
+        self.pending = false;
+        if (self.window) |w| self.retire(w, false);
+        if (self.old) |w| self.retire(w, false);
         self.window = null;
         self.old = null;
         self.starting = null;
@@ -151,6 +208,7 @@ pub const Windowed = struct {
 
     /// Notes focus.
     pub fn setFocused(self: *Windowed, focused: bool) void {
+        if (focused != self.focused) log.notef("window.focus", "focused={}", .{focused});
         if (self.focused and !focused) self.unfocused_at = sys.monoNs();
         self.focused = focused;
     }
@@ -218,13 +276,12 @@ pub const Windowed = struct {
     pub fn crashed(self: *Windowed) After {
         self.focused = false;
         self.starting = null;
-        if (self.old) |old| self.retire(old);
+        if (self.old) |old| self.retire(old, false);
         self.old = null;
         if (self.window) |w| {
-            var buf: [64]u8 = undefined;
-            const how = w.ending(&buf);
-            log.warnf("window.crashed", "window={d} pid={d} ending={s}", .{ w.id, w.pid, how });
-            self.retire(w);
+            // How it ended is logged as window.ended once it has been reaped.
+            log.warnf("window.crashed", "window={d} pid={d}", .{ w.id, w.pid });
+            self.retire(w, true);
             self.window = null;
         }
         const now = sys.monoNs();
@@ -239,8 +296,37 @@ pub const Windowed = struct {
             self.crash_count += 1;
         }
         if (self.crash_count <= restarts) {
-            if (self.spawn(null)) |_| return .restarted else |err| log.errf("window.start_failed", "{s}", .{sys.describe(err)});
+            if (self.spawn(null)) |_| return .restarted else |err| {
+                if (err == error.Busy) {
+                    log.warn("window.waiting", "windows that are leaving still hold its memory");
+                    self.pending = true;
+                    return .restarted;
+                }
+                log.errf("window.start_failed", "{s}", .{sys.describe(err)});
+            }
         }
         return if (self.opened) .gave_up else .never_opened;
     }
 };
+
+test "two windows at 3x never pass the budget, and the survivor gets it all back" {
+    var wd: Windowed = .{};
+    // A 3x window is being replaced: the old one holds its full grant, still leaving.
+    wd.leaving[0] = .{ .id = 1, .pid = 0, .until = 0, .grant = most_grant };
+    wd.leaving_count = 1;
+    var new: Window = .{ .id = 2, .pid = 0, .socket = -1, .stderr = -1, .grant = least_grant };
+    wd.window = &new;
+    wd.regrant();
+    // It may grow only into what the old one left.
+    try std.testing.expect(wd.spent(null) <= windows_budget);
+    try std.testing.expect(new.grant > least_grant and new.grant < most_grant);
+    try std.testing.expect(std.mem.startsWith(u8, new.out[0..new.out_len], "G\t"));
+    // The old one is gone: the new one may now draw at 3x.
+    wd.leaving_count = 0;
+    wd.regrant();
+    try std.testing.expectEqual(most_grant, new.grant);
+    try std.testing.expect(wd.spent(null) <= windows_budget);
+    // The arithmetic behind the 50 MB: one window at 3x leaves room for a 1x one beside it.
+    try std.testing.expect(2 * window_base + most_grant + least_grant <= windows_budget);
+    wd.window = null;
+}
