@@ -11,6 +11,8 @@ const sync = @import("../sync.zig");
 const log = @import("../log.zig");
 const link = @import("../link.zig");
 const media = @import("../media.zig");
+const plan = @import("../timer/plan.zig");
+const keeper = @import("../timer/keeper.zig");
 const linux = std.os.linux;
 
 /// lull's name on the bus. MPRIS fixes the prefix.
@@ -73,6 +75,10 @@ pub const Launch = struct {
     at: ?u64 = null,
     /// A file, inside ~/Music.
     file: ?sys.Path = null,
+    /// `--timer`: open at the Timer drawer.
+    timer: bool = false,
+    /// `--focus`: start this slot now.
+    focus: ?plan.Slot = null,
 };
 
 /// Something asked of lull from outside its window.
@@ -98,7 +104,14 @@ pub const Ask = union(enum) {
     open: sys.Path,
     /// Fade out and quit.
     quit,
+    /// The tray's timer items.
+    timer_pause,
+    timer_resume,
+    timer_stop,
 };
+
+/// The timer as the tray shows it.
+pub const TrayTimer = keeper.Tray;
 
 /// What the bus shows.
 pub const Snapshot = struct {
@@ -116,6 +129,7 @@ pub const Snapshot = struct {
     total: u64 = 0,
     /// 0-100.
     volume: u8 = 0,
+    timer: TrayTimer = .{},
 };
 
 /// A snapshot that owns its words, for the bus thread.
@@ -130,9 +144,10 @@ pub const Held = struct {
     position: u64 = 0,
     total: u64 = 0,
     volume: u8 = 0,
+    timer: TrayTimer = .{},
 
     pub fn of(s: Snapshot) Held {
-        var h: Held = .{ .playback = s.playback, .problem = s.problem, .track = s.track, .position = s.position, .total = s.total, .volume = s.volume };
+        var h: Held = .{ .playback = s.playback, .problem = s.problem, .track = s.track, .position = s.position, .total = s.total, .volume = s.volume, .timer = s.timer };
         h.title_len = @min(s.title.len, h.title.len);
         @memcpy(h.title[0..h.title_len], s.title[0..h.title_len]);
         h.detail_len = @min(s.detail.len, h.detail.len);
@@ -151,7 +166,32 @@ pub const Held = struct {
     /// Equal but for the position, which is only ever read.
     pub fn sameButPosition(a: *const Held, b: *const Held) bool {
         return a.playback == b.playback and a.problem == b.problem and a.track == b.track and a.total == b.total and
-            a.volume == b.volume and std.mem.eql(u8, a.titleText(), b.titleText()) and std.mem.eql(u8, a.detailText(), b.detailText());
+            a.volume == b.volume and a.timer.eql(b.timer) and std.mem.eql(u8, a.titleText(), b.titleText()) and std.mem.eql(u8, a.detailText(), b.detailText());
+    }
+};
+
+/// A short popup that leaves no history: the timer's "Focus done" and "Break over".
+pub const Popup = struct {
+    title: [32]u8 = undefined,
+    title_len: usize = 0,
+    body: [32]u8 = undefined,
+    body_len: usize = 0,
+
+    pub fn of(title: []const u8, body: []const u8) Popup {
+        var p: Popup = .{};
+        p.title_len = @min(title.len, p.title.len);
+        @memcpy(p.title[0..p.title_len], title[0..p.title_len]);
+        p.body_len = @min(body.len, p.body.len);
+        @memcpy(p.body[0..p.body_len], body[0..p.body_len]);
+        return p;
+    }
+
+    pub fn titleText(p: *const Popup) []const u8 {
+        return p.title[0..p.title_len];
+    }
+
+    pub fn bodyText(p: *const Popup) []const u8 {
+        return p.body[0..p.body_len];
     }
 };
 
@@ -186,6 +226,8 @@ pub const Remote = struct {
     stopping_now: std.atomic.Value(bool) = .init(false),
     jumped: std.atomic.Value(bool) = .init(false),
     hint: std.atomic.Value(bool) = .init(false),
+    /// A popup to show, under `lock`. Only the newest is kept: an older one is already stale.
+    popup: ?Popup = null,
 
     /// Connects on its own thread, so launch never waits for the bus.
     pub fn start(music: []const u8) ?*Remote {
@@ -253,6 +295,23 @@ pub const Remote = struct {
     /// True if there is a tray icon to come back from.
     pub fn hasTray(self: *const Remote) bool {
         return self.tray_online.load(.monotonic);
+    }
+
+    /// Shows a short popup, sent by the bus thread with no `notify-send` started.
+    pub fn notify(self: *Remote, title: []const u8, body: []const u8) void {
+        self.lock.lock();
+        self.popup = .of(title, body);
+        self.lock.unlock();
+        sys.wake(self.nudge_fd);
+    }
+
+    /// The popup waiting to be shown, taken, for the bus thread.
+    pub fn takePopup(self: *Remote) ?Popup {
+        self.lock.lock();
+        defer self.lock.unlock();
+        const p = self.popup;
+        self.popup = null;
+        return p;
     }
 
     /// Shows the "still in the tray" notification.

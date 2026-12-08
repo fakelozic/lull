@@ -40,6 +40,11 @@ pub const Colour = struct {
         return a.r == b.r and a.g == b.g and a.b == b.b;
     }
 
+    /// `part` of the way from `a` to `b`.
+    pub fn mix(a: Colour, b: Colour, part: f32) Colour {
+        return .{ .r = a.r + (b.r - a.r) * part, .g = a.g + (b.g - a.g) * part, .b = a.b + (b.b - a.b) * part };
+    }
+
     pub fn pixel(c: Colour) u32 {
         return 0xff000000 | @as(u32, byte(c.r)) << 16 | @as(u32, byte(c.g)) << 8 | byte(c.b);
     }
@@ -72,11 +77,11 @@ pub const Rect = struct {
 };
 
 /// The fonts the window uses, numbered for the glyph cache.
-pub const Face = enum(u8) { display, body, mono };
+pub const Face = enum(u8) { display, body, mono, digits };
 
 pub const Fonts = struct {
-    faces: [3]font.Font,
-    kerning: [3]?font.Kerning,
+    faces: [4]font.Font,
+    kerning: [4]?font.Kerning,
 
     pub fn get(self: *const Fonts, face: Face) *const font.Font {
         return &self.faces[@backingInt(face)];
@@ -109,9 +114,10 @@ const Cache = struct {
 };
 
 var cache: Cache = .{};
-/// Scratch for one glyph or shape.
-var mask_buf: [256 * 256]f32 = undefined;
-var acc_buf: [258 * 256]f32 = undefined;
+/// Scratch for one glyph or shape. Large enough for the timer's big digits at 3x. Only the part a
+/// glyph covers is ever touched, so the rest costs no memory.
+var mask_buf: [320 * 320]f32 = undefined;
+var acc_buf: [322 * 320]f32 = undefined;
 
 pub const Canvas = struct {
     pixels: []u32,

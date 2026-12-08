@@ -15,6 +15,7 @@ const wire = @import("../dbus/wire.zig");
 const Conn = @import("../dbus/conn.zig").Conn;
 const icon = @import("icon.zig");
 const mod = @import("mod.zig");
+const plan = @import("../timer/plan.zig");
 const Remote = mod.Remote;
 const Held = mod.Held;
 const Ask = mod.Ask;
@@ -50,7 +51,7 @@ const err_invalid_args = "org.freedesktop.DBus.Error.InvalidArgs";
 const err_access_denied = "org.freedesktop.DBus.Error.AccessDenied";
 const err_failed = "org.freedesktop.DBus.Error.Failed";
 
-const Pending = enum { mpris_name, tray_name, register, notify };
+const Pending = enum { mpris_name, tray_name, register, notify, popup };
 
 const Icons = struct {
     var playing: icon.Pixmaps = undefined;
@@ -172,6 +173,7 @@ fn follow(bus: *Bus) void {
     showTray(bus, &now);
     bus.shown = now;
     if (bus.remote.hint.swap(false, .monotonic)) sayStillHere(bus, now.playback == .playing);
+    if (bus.remote.takePopup()) |popup| sayTimer(bus, &popup);
 }
 
 fn announce(bus: *Bus, old: *const Held, new: *const Held, jumped: bool) void {
@@ -224,11 +226,11 @@ fn showTray(bus: *Bus, now: *const Held) void {
         var w = c.signal(item_path, sni, "NewIcon", "");
         _ = c.send(&w);
     }
-    if (old.playback != now.playback or old.problem != now.problem or old.volume != now.volume or !std.mem.eql(u8, old.titleText(), now.titleText())) {
+    if (old.playback != now.playback or old.problem != now.problem or old.volume != now.volume or !old.timer.eql(now.timer) or !std.mem.eql(u8, old.titleText(), now.titleText())) {
         var w = c.signal(item_path, sni, "NewToolTip", "");
         _ = c.send(&w);
     }
-    if (Bus.playing(old) != Bus.playing(now) or (old.total > 0) != (now.total > 0)) {
+    if (Bus.playing(old) != Bus.playing(now) or (old.total > 0) != (now.total > 0) or old.timer.state != now.timer.state or old.timer.paused != now.timer.paused) {
         bus.menu_revision +%= 1;
         var w = c.signal(menu_path, dbusmenu, "LayoutUpdated", "ui");
         w.uint32(bus.menu_revision);
@@ -259,6 +261,29 @@ fn sayStillHere(bus: *Bus, playing: bool) void {
     w.endArray(hints);
     w.int32(8000);
     if (c.send(&w)) bus.expect(serial, .notify) else log.warn("tray.notice_failed", "it didn't fit");
+}
+
+/// A phase of the timer ended: a popup that is gone after 2 seconds and stays out of the history.
+fn sayTimer(bus: *Bus, popup: *const mod.Popup) void {
+    const c = &bus.conn;
+    var w = c.writer();
+    const serial = c.nextSerial();
+    const notifications = "org.freedesktop.Notifications";
+    wire.begin(&w, .call, 0, serial, .{ .destination = notifications, .path = "/org/freedesktop/Notifications", .interface = notifications, .member = "Notify", .signature = "susssasa{sv}i" });
+    w.string("lull");
+    w.uint32(0);
+    w.string("");
+    w.string(popup.titleText());
+    w.string(popup.bodyText());
+    const actions = w.beginArray(4);
+    w.endArray(actions);
+    const hints = w.beginArray(8);
+    w.entry("desktop-entry", "s", "lull");
+    w.entry("transient", "b", true);
+    w.endArray(hints);
+    w.int32(2000);
+    // Never logged, even on failure: the line's time would say when a phase ended.
+    if (c.send(&w)) bus.expect(serial, .popup);
 }
 
 fn register(bus: *Bus) void {
@@ -305,6 +330,7 @@ fn answered(bus: *Bus, m: *const wire.Message) void {
             log.note("tray.started", "online=true");
         },
         .notify => if (failed) log.warnf("tray.notice_failed", "{s}", .{m.error_name}),
+        .popup => {},
     }
 }
 
@@ -538,8 +564,10 @@ fn fileOf(uri: []const u8, buf: *[4096]u8) ?[]const u8 {
 
 fn controlCall(bus: *Bus, m: *const wire.Message) wire.Error!void {
     const c = &bus.conn;
-    if (!std.mem.eql(u8, m.member, "Show")) return c.fail(m, err_unknown_method, "no such method");
-    try signatureIs(m, "sbxs");
+    // ShowTimer is Show with `--timer` and `--focus` added. Show stays as it was for older callers.
+    const with_timer = std.mem.eql(u8, m.member, "ShowTimer");
+    if (!with_timer and !std.mem.eql(u8, m.member, "Show")) return c.fail(m, err_unknown_method, "no such method");
+    try signatureIs(m, if (with_timer) "sbxsbs" else "sbxs");
     if (bus.remote.stopping_now.load(.monotonic)) return c.fail(m, err_failed, "shutting down");
     var r = m.body();
     const token = try r.string();
@@ -547,6 +575,11 @@ fn controlCall(bus: *Bus, m: *const wire.Message) wire.Error!void {
     const at = try r.int64();
     const file = try r.string();
     var launch: mod.Launch = .{ .token = .from(token), .play = play, .at = if (at >= 0) @intCast(at) else null };
+    if (with_timer) {
+        launch.timer = try r.boolean();
+        const focus = try r.string();
+        if (focus.len > 0) launch.focus = plan.Slot.parse(focus) orelse return c.fail(m, err_invalid_args, "a slot is like 30/5, 1 to 999 minutes each");
+    }
     if (file.len > 0) {
         var path: sys.Path = .{};
         if (!mod.insideMusic(file, bus.remote.music.slice(), &path)) return c.fail(m, err_access_denied, "only sounds inside ~/Music");
@@ -579,8 +612,16 @@ pub const Handoff = enum {
     not_ready,
 };
 
+/// What a second launch asks the timer for.
+pub const TimerAsk = struct {
+    /// Open at the Timer drawer.
+    open: bool = false,
+    /// Start this slot now.
+    focus: ?plan.Slot = null,
+};
+
 /// Asks the running lull to take this launch over. Blocks for at most two seconds.
-pub fn handOver(token: ?[]const u8, play: bool, at: ?u64, file: ?[]const u8) Handoff {
+pub fn handOver(token: ?[]const u8, play: bool, at: ?u64, file: ?[]const u8, timer: TimerAsk) Handoff {
     const S = struct {
         var conn: Conn = .{};
     };
@@ -590,11 +631,17 @@ pub fn handOver(token: ?[]const u8, play: bool, at: ?u64, file: ?[]const u8) Han
     _ = c.call(dbus_name, dbus_path, dbus_name, "Hello", "", .{});
     var w = c.writer();
     const serial = c.nextSerial();
-    wire.begin(&w, .call, 0, serial, .{ .destination = mod.name, .path = mod.object, .interface = control, .member = "Show", .signature = "sbxs" });
+    const with_timer = timer.open or timer.focus != null;
+    wire.begin(&w, .call, 0, serial, .{ .destination = mod.name, .path = mod.object, .interface = control, .member = if (with_timer) "ShowTimer" else "Show", .signature = if (with_timer) "sbxsbs" else "sbxs" });
     w.string(token orelse "");
     w.boolean(play);
     w.int64(if (at) |a| @intCast(@min(a, std.math.maxInt(i64))) else -1);
     w.string(file orelse "");
+    if (with_timer) {
+        w.boolean(timer.open);
+        var slot_buf: [16]u8 = undefined;
+        w.string(if (timer.focus) |slot| std.fmt.bufPrint(&slot_buf, "{f}", .{slot}) catch "" else "");
+    }
     if (!c.send(&w)) return .not_ready;
     const deadline = sys.monoNs() + 2 * std.time.ns_per_s;
     while (true) {
@@ -729,10 +776,23 @@ fn itemProperty(w: *wire.Writer, now: *const Held, name: []const u8) bool {
             .paused => "Paused",
             .empty => "No sound",
         };
-        var description: [96]u8 = undefined;
-        w.string(std.fmt.bufPrint(&description, "{s}, volume {d}%", .{ state, now.volume }) catch "");
+        var description: [128]u8 = undefined;
+        w.string(tipText(&description, now, state));
     } else return false;
     return true;
+}
+
+/// The tooltip's second line: the sound, then the timer if one runs. Its seconds are left out, so
+/// the tooltip changes only at a start, a pause, a phase or a stop.
+fn tipText(buf: []u8, now: *const Held, state: []const u8) []const u8 {
+    const t = now.timer;
+    const timer: []const u8 = switch (t.state) {
+        .off => "",
+        .focus => if (t.paused) ". Focus timer paused" else ". Focus timer",
+        .rest => if (t.paused) ". Break timer paused" else ". Break timer",
+    };
+    if (t.state == .off) return std.fmt.bufPrint(buf, "{s}, volume {d}%", .{ state, now.volume }) catch "";
+    return std.fmt.bufPrint(buf, "{s}, volume {d}%{s}, {d} min", .{ state, now.volume, timer, t.minutes }) catch "";
 }
 
 fn escaped(text: []const u8, buf: []u8) []const u8 {
@@ -755,13 +815,40 @@ fn escaped(text: []const u8, buf: []u8) []const u8 {
 
 const Item = struct { id: i32, label: []const u8 = "", separator: bool = false };
 
-fn menuItems(now: *const Held) [4]Item {
-    return .{
-        .{ .id = 1, .label = if (Bus.playing(now)) "Pause" else "Play" },
-        .{ .id = 2, .label = "Open lull" },
-        .{ .id = 3, .separator = true },
-        .{ .id = 4, .label = "Quit" },
-    };
+/// The highest item id there is.
+const last_id = 6;
+
+/// The menu's items as they are now. The timer's two show only while it runs.
+const Items = struct {
+    list: [6]Item = undefined,
+    len: usize = 0,
+
+    fn add(self: *Items, item: Item) void {
+        self.list[self.len] = item;
+        self.len += 1;
+    }
+
+    fn slice(self: *const Items) []const Item {
+        return self.list[0..self.len];
+    }
+
+    fn find(self: *const Items, id: i32) ?Item {
+        for (self.slice()) |item| if (item.id == id) return item;
+        return null;
+    }
+};
+
+fn menuItems(now: *const Held) Items {
+    var items: Items = .{};
+    items.add(.{ .id = 1, .label = if (Bus.playing(now)) "Pause" else "Play" });
+    if (now.timer.state != .off) {
+        items.add(.{ .id = 5, .label = if (now.timer.paused) "Resume timer" else "Pause timer" });
+        items.add(.{ .id = 6, .label = "Stop timer" });
+    }
+    items.add(.{ .id = 2, .label = "Open lull" });
+    items.add(.{ .id = 3, .separator = true });
+    items.add(.{ .id = 4, .label = "Quit" });
+    return items;
 }
 
 fn wanted(names: []const []const u8, name: []const u8) bool {
@@ -774,7 +861,7 @@ fn itemProperties(w: *wire.Writer, now: *const Held, id: i32, names: []const []c
     const a = w.beginArray(8);
     if (id == 0) {
         if (wanted(names, "children-display")) w.entry("children-display", "s", "submenu");
-    } else for (menuItems(now)) |item| if (item.id == id) {
+    } else for (menuItems(now).slice()) |item| if (item.id == id) {
         if (item.separator) {
             if (wanted(names, "type")) w.entry("type", "s", "separator");
         } else {
@@ -791,7 +878,7 @@ fn layout(w: *wire.Writer, now: *const Held, id: i32, depth: i32, names: []const
     w.int32(id);
     itemProperties(w, now, id, names);
     const children = w.beginArray(1);
-    if (id == 0 and depth != 0) for (menuItems(now)) |item| {
+    if (id == 0 and depth != 0) for (menuItems(now).slice()) |item| {
         w.variant("(ia{sv}av)");
         layout(w, now, item.id, 0, names);
     };
@@ -822,7 +909,7 @@ fn menuCall(bus: *Bus, m: *const wire.Message) wire.Error!void {
         const parent = try r.int32();
         const depth = try r.int32();
         const names = try readNames(&r, &names_buf);
-        if (parent < 0 or parent > 4) return c.fail(m, err_invalid_args, "parentId not found");
+        if (parent != 0 and menuItems(&now).find(parent) == null) return c.fail(m, err_invalid_args, "parentId not found");
         var w = c.reply(m, "u(ia{sv}av)");
         w.uint32(bus.menu_revision);
         layout(&w, &now, parent, depth, names);
@@ -835,15 +922,17 @@ fn menuCall(bus: *Bus, m: *const wire.Message) wire.Error!void {
         const asked_for_all = r.pos == end;
         while (r.pos < end) {
             const id = try r.int32();
-            if (count < ids.len and id >= 0 and id <= 4) {
+            if (count < ids.len and id >= 0 and id <= last_id) {
                 ids[count] = id;
                 count += 1;
             }
         }
         const names = try readNames(&r, &names_buf);
         if (asked_for_all) {
-            for (0..5) |id| {
-                ids[count] = @intCast(id);
+            ids[0] = 0;
+            count = 1;
+            for (menuItems(&now).slice()) |item| {
+                ids[count] = item.id;
                 count += 1;
             }
         }
@@ -860,9 +949,7 @@ fn menuCall(bus: *Bus, m: *const wire.Message) wire.Error!void {
         try signatureIs(m, "is");
         const id = try r.int32();
         const name = try r.string();
-        const item = for (menuItems(&now)) |it| {
-            if (it.id == id) break it;
-        } else return c.fail(m, err_invalid_args, "id not found");
+        const item = menuItems(&now).find(id) orelse return c.fail(m, err_invalid_args, "id not found");
         var w = c.reply(m, "v");
         if (std.mem.eql(u8, name, "label") and !item.separator) {
             w.variant("s");
@@ -882,7 +969,7 @@ fn menuCall(bus: *Bus, m: *const wire.Message) wire.Error!void {
         try signatureIs(m, "isvu");
         const id = try r.int32();
         const event = try r.string();
-        if (id < 0 or id > 4) return c.fail(m, err_invalid_args, "id not found");
+        if (id < 0 or id > last_id) return c.fail(m, err_invalid_args, "id not found");
         if (std.mem.eql(u8, event, "clicked")) menuClicked(bus, &now, id);
         c.replyEmpty(m);
     } else if (std.mem.eql(u8, member, "EventGroup")) {
@@ -899,7 +986,7 @@ fn menuCall(bus: *Bus, m: *const wire.Message) wire.Error!void {
             try r.skip(sig);
             _ = try r.uint32();
             total += 1;
-            if (id < 0 or id > 4) {
+            if (id < 0 or id > last_id) {
                 if (missing < w_missing.len) {
                     w_missing[missing] = id;
                     missing += 1;
@@ -917,7 +1004,7 @@ fn menuCall(bus: *Bus, m: *const wire.Message) wire.Error!void {
     } else if (std.mem.eql(u8, member, "AboutToShow")) {
         try signatureIs(m, "i");
         const id = try r.int32();
-        if (id < 0 or id > 4) return c.fail(m, err_invalid_args, "id not found");
+        if (id < 0 or id > last_id) return c.fail(m, err_invalid_args, "id not found");
         var w = c.reply(m, "b");
         w.boolean(false);
         _ = c.send(&w);
@@ -936,6 +1023,11 @@ fn menuClicked(bus: *Bus, now: *const Held, id: i32) void {
         1 => if (now.total > 0) bus.ask(.toggle),
         2 => bus.ask(.{ .show = takeToken(bus) }),
         4 => bus.ask(.quit),
+        5 => switch (now.timer.state) {
+            .off => {},
+            else => bus.ask(if (now.timer.paused) .timer_resume else .timer_pause),
+        },
+        6 => if (now.timer.state != .off) bus.ask(.timer_stop),
         else => {},
     }
 }
@@ -1053,7 +1145,7 @@ fn introspection(path: []const u8) ?[]const u8 {
     if (std.mem.eql(u8, path, mod.object)) return head ++ common ++
         \\<interface name="org.mpris.MediaPlayer2"><method name="Raise"/><method name="Quit"/><property name="CanQuit" type="b" access="read"/><property name="CanRaise" type="b" access="read"/><property name="HasTrackList" type="b" access="read"/><property name="Identity" type="s" access="read"/><property name="DesktopEntry" type="s" access="read"/><property name="SupportedUriSchemes" type="as" access="read"/><property name="SupportedMimeTypes" type="as" access="read"/></interface>
         \\<interface name="org.mpris.MediaPlayer2.Player"><method name="Next"/><method name="Previous"/><method name="Pause"/><method name="PlayPause"/><method name="Stop"/><method name="Play"/><method name="Seek"><arg type="x" direction="in"/></method><method name="SetPosition"><arg type="o" direction="in"/><arg type="x" direction="in"/></method><method name="OpenUri"><arg type="s" direction="in"/></method><signal name="Seeked"><arg type="x"/></signal><property name="PlaybackStatus" type="s" access="read"/><property name="Rate" type="d" access="readwrite"/><property name="Metadata" type="a{sv}" access="read"/><property name="Volume" type="d" access="readwrite"/><property name="Position" type="x" access="read"/><property name="MinimumRate" type="d" access="read"/><property name="MaximumRate" type="d" access="read"/><property name="CanGoNext" type="b" access="read"/><property name="CanGoPrevious" type="b" access="read"/><property name="CanPlay" type="b" access="read"/><property name="CanPause" type="b" access="read"/><property name="CanSeek" type="b" access="read"/><property name="CanControl" type="b" access="read"/></interface>
-        \\<interface name="local.lull.Control1"><method name="Show"><arg name="token" type="s" direction="in"/><arg name="play" type="b" direction="in"/><arg name="at" type="x" direction="in"/><arg name="file" type="s" direction="in"/></method></interface>
+        \\<interface name="local.lull.Control1"><method name="Show"><arg name="token" type="s" direction="in"/><arg name="play" type="b" direction="in"/><arg name="at" type="x" direction="in"/><arg name="file" type="s" direction="in"/></method><method name="ShowTimer"><arg name="token" type="s" direction="in"/><arg name="play" type="b" direction="in"/><arg name="at" type="x" direction="in"/><arg name="file" type="s" direction="in"/><arg name="timer" type="b" direction="in"/><arg name="focus" type="s" direction="in"/></method></interface>
         \\</node>
     ;
     if (std.mem.eql(u8, path, item_path)) return head ++ common ++
@@ -1125,6 +1217,7 @@ const fuzz_words = [_][]const u8{
     "/org/mpris/MediaPlayer2",                    "/local/lull/track/1",     "/local/lull/track/99",            "/StatusNotifierItem",
     "/MenuBar",                                   "/",                       "token-123",                       "\x00\xff\xfe",
     "org.kde.StatusNotifierWatcher",              ":1.42",                   "org.freedesktop.DBus",            "NameOwnerChanged",
+    "25/5",                                       "999/999",                 "0/5",                             "+5/5",
 };
 
 const fuzz_members = [_][3][]const u8{
@@ -1146,6 +1239,7 @@ const fuzz_members = [_][3][]const u8{
     .{ "/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Peer", "Ping" },
     .{ "/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Peer", "GetMachineId" },
     .{ "/org/mpris/MediaPlayer2", "local.lull.Control1", "Show" },
+    .{ "/org/mpris/MediaPlayer2", "local.lull.Control1", "ShowTimer" },
     .{ "/StatusNotifierItem", "org.kde.StatusNotifierItem", "ContextMenu" },
     .{ "/StatusNotifierItem", "org.kde.StatusNotifierItem", "Activate" },
     .{ "/StatusNotifierItem", "org.kde.StatusNotifierItem", "SecondaryActivate" },
@@ -1166,9 +1260,9 @@ const fuzz_members = [_][3][]const u8{
 };
 
 const fuzz_signatures = [_][]const u8{
-    "",     "s",     "x",    "ss",      "ssv",  "ox",   "ii",                                "is", "iias", "aias",  "isvu", "a(isvu)", "ai",
-    "sbxs", "d",     "u",    "b",       "as",   "v",    "i",                                 "o",  "sv",   "a{sv}", "(ii)", "aai",     "y",
-    "sbx",  "sbxss", "iiii", "a(iiay)", "asas", "vvvv", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaai",
+    "",       "s",   "x",     "ss",   "ssv",     "ox",   "ii",   "is",                                "iias", "aias",  "isvu", "a(isvu)", "ai",
+    "sbxs",   "d",   "u",     "b",    "as",      "v",    "i",    "o",                                 "sv",   "a{sv}", "(ii)", "aai",     "y",
+    "sbxsbs", "sbx", "sbxss", "iiii", "a(iiay)", "asas", "vvvv", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaai",
 };
 
 /// Writes values for `sig` (one complete type at its start) and returns how much of `sig` it used.
@@ -1285,7 +1379,12 @@ test "fuzz: nothing a bus peer sends can crash the bus thread" {
         // Main's side: take what was asked for, as main would, and move the state on.
         while (remote.take()) |_| {}
         if (round % 64 == 0) {
-            remote.update(.{ .playback = rng.pick(link.Playback, &.{ .playing, .paused, .waiting, .empty }), .title = "T", .detail = "", .track = rng.below(3), .position = rng.below(1 << 30), .total = rng.below(1 << 31), .volume = @intCast(rng.below(101)) }, rng.boolean());
+            remote.update(.{ .playback = rng.pick(link.Playback, &.{ .playing, .paused, .waiting, .empty }), .title = "T", .detail = "", .track = rng.below(3), .position = rng.below(1 << 30), .total = rng.below(1 << 31), .volume = @intCast(rng.below(101)), .timer = .{
+                .state = rng.pick(@FieldType(mod.TrayTimer, "state"), &.{ .off, .focus, .rest }),
+                .paused = rng.boolean(),
+                .minutes = @intCast(rng.below(1000)),
+            } }, rng.boolean());
+            if (rng.chance(30)) remote.notify("Focus done", "5 min break");
             follow(bus);
         }
         c_flush: {
@@ -1296,6 +1395,27 @@ test "fuzz: nothing a bus peer sends can crash the bus thread" {
             if (got == 0) break;
         }
     }
+}
+
+test "the tray menu grows the timer's items only while it runs" {
+    var now: Held = .{ .playback = .playing, .total = 1000 };
+    const labels = struct {
+        fn of(h: *const Held, out: *[6][]const u8) [][]const u8 {
+            const items = menuItems(h);
+            for (items.slice(), 0..) |item, i| out[i] = if (item.separator) "-" else item.label;
+            return out[0..items.len];
+        }
+    }.of;
+    var buf: [6][]const u8 = undefined;
+    try testing.expectEqualDeep(@as([]const []const u8, &.{ "Pause", "Open lull", "-", "Quit" }), labels(&now, &buf));
+    now.timer = .{ .state = .focus, .minutes = 25 };
+    try testing.expectEqualDeep(@as([]const []const u8, &.{ "Pause", "Pause timer", "Stop timer", "Open lull", "-", "Quit" }), labels(&now, &buf));
+    now.timer.paused = true;
+    try testing.expectEqualStrings("Resume timer", labels(&now, &buf)[1]);
+    var tip: [128]u8 = undefined;
+    try testing.expectEqualStrings("Playing, volume 0%. Focus timer paused, 25 min", tipText(&tip, &now, "Playing"));
+    now.timer = .{};
+    try testing.expectEqualStrings("Playing, volume 0%", tipText(&tip, &now, "Playing"));
 }
 
 test "a late failure from the tray watcher that went away leaves the new one's tray online" {

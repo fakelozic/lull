@@ -27,6 +27,9 @@ NAME = "org.mpris.MediaPlayer2.lull"
 OBJECT = "/org/mpris/MediaPlayer2"
 PLAYER = "org.mpris.MediaPlayer2.Player"
 RAIN = "/sandbox/home/Music/Rain on Window with Thunder (8h).opus"
+TIMER_COPY = pathlib.Path("/sandbox/run/lull-timer")
+SLOTS = pathlib.Path("/sandbox/state/lull/slots")
+FOCUS_ORANGE = (254, 128, 25)
 results = []
 
 
@@ -134,6 +137,22 @@ class Lull:
         return self.proc.wait(timeout)
 
 
+def tray_labels(item):
+    revision, layout = method("GetLayout", GLib.Variant("(iias)", (0, -1, [])), "com.canonical.dbusmenu",
+                              "/MenuBar", item, "(u(ia{sv}av))")
+    return [child[1].get("label", "-") for child in layout[2]]
+
+
+def popups(title):
+    return [c for c in desktop_calls("Notify") if c["args"][3] == title]
+
+
+def timer_copy(done_ms, paused=False):
+    """A running timer as lull keeps it across a crash: 1 min focus, 1 min break, `done_ms` in."""
+    now_ms = time.time_ns() // 1_000_000
+    TIMER_COPY.write_text(f"1/1 {done_ms} {now_ms} {'paused' if paused else 'running'}\n")
+
+
 def window_box(d):
     """Where the window is on screen, waiting for it to be drawn."""
     for _ in range(40):
@@ -232,6 +251,40 @@ def main():
     closed = np.all(d.shot()[y0 + 272:y0 + 284, x0 + 20:x0 + 30] == ground, axis=2).all()
     check("Escape closes it", closed)
 
+    # The Timer: the pill opens the drawer, a row's Play starts it, and the sound follows.
+    d.click(*at(300, 33))
+    time.sleep(0.4)
+    drawer = d.shot()[y0:y0 + 540, x0:x0 + 360]
+    desk.save_png(drawer, OUT / "window-timer.png")
+    check("the Timer pill opens the drawer", not np.all(drawer[272:284, 20:30] == ground, axis=2).any())
+    check("the slots start as tomat's or the defaults", not SLOTS.exists() or SLOTS.read_text().count("/") == 3)
+    d.click(*at(300, 110))  # the first row's Play
+    check("Play on a slot starts the timer and the sound", wait_for(lambda: TIMER_COPY.exists(), 3)
+          and wait_for(lambda: prop("PlaybackStatus") == "Playing", 3), TIMER_COPY.read_text().strip() if TIMER_COPY.exists() else "")
+    time.sleep(1.2)
+    running = d.shot()[y0:y0 + 540, x0:x0 + 360]
+    desk.save_png(running, OUT / "window-timer-running.png")
+    pill = running[11:55, 244:348]
+    check("the pill shows the running phase", np.all(np.abs(pill.astype(int) - FOCUS_ORANGE) < 8, axis=2).any())
+    item = registered[0]["sender"] if registered else None
+    if item:
+        labels = tray_labels(item)
+        check("the tray menu gains the timer's items", labels == ["Pause", "Pause timer", "Stop timer", "Open lull", "-", "Quit"],
+              str(labels))
+        tip = prop("ToolTip", "org.kde.StatusNotifierItem", "/StatusNotifierItem", item)
+        check("the tray tooltip says a focus runs", "Focus timer" in tip[3], tip[3])
+    d.click(*at(42, 210))  # Pause
+    check("pausing the focus pauses the sound", wait_for(lambda: prop("PlaybackStatus") == "Paused", 3)
+          and wait_for(lambda: "paused" in TIMER_COPY.read_text(), 3))
+    d.click(*at(250, 210))  # Stop
+    check("Stop ends the timer and erases its copy", wait_for(lambda: not TIMER_COPY.exists(), 3))
+    check("Stop leaves the sound as it was", prop("PlaybackStatus") == "Paused")
+    if item:
+        check("the tray menu drops the timer's items", wait_for(lambda: tray_labels(item) == ["Play", "Open lull", "-", "Quit"], 3))
+    check("the glass is tried, and a desktop without layer-shell is only noted", count("glass.unavailable") >= 1)
+    d.click(*at(300, 33))  # the drawer closes
+    time.sleep(0.3)
+
     # The bus drives what the window shows.
     set_prop("Volume", GLib.Variant("d", 0.3))
     check("MPRIS volume reaches lull", wait_for(lambda: abs(prop("Volume") - 0.3) < 0.001, 3))
@@ -281,9 +334,23 @@ def main():
     os.kill(victim, 9)
     check("a crashed window restarts", wait_for(lambda: (window_pid() or victim) != victim and count("window.restarted") >= 1, 5))
 
-    # Ctrl+Q quits, saving the place.
-    wait_for(lambda: count("window.opened") >= 4, 5)
+    # A second launch with --timer opens the window at the drawer.
+    wait_for(lambda: count("window.opened") >= 3, 5)
     time.sleep(0.5)
+    windows = count("window.opened")
+    second = subprocess.run([LULL, "--timer"], capture_output=True, timeout=10)
+    opened = wait_for(lambda: count("window.opened") > windows, 5)
+    time.sleep(0.6)
+    x0, y0 = window_box(d)
+    drawer = d.shot()[y0:y0 + 540, x0:x0 + 360]
+    desk.save_png(drawer, OUT / "window-timer-launch.png")
+    check("lull --timer, launched again, opens the drawer", second.returncode == 0 and bool(opened)
+          and not np.all(drawer[272:284, 20:30] == ground, axis=2).any(),
+          f"exit {second.returncode} opened={bool(opened)} {second.stderr.decode(errors='replace').strip()}")
+    d.key(1)  # Escape closes it
+    time.sleep(0.3)
+
+    # Ctrl+Q quits, saving the place.
     window_box(d)
     d.click(*at(200, 250))
     d.key(29, True)
@@ -297,10 +364,38 @@ def main():
     check("the place was saved", saved() > 14000 * RATE, f"{saved() / RATE:.0f} s")
     check("no window is left behind", window_pid() is None)
 
+    # A focus that ends: the sound pauses, a chime, and a popup that is gone in 2 s.
+    fresh()
+    timer_copy(58_000)
+    lull = Lull("--play")
+    done = wait_for(lambda: popups("Focus done"), 8)
+    check("a focus ending says so in a short popup", bool(done) and done[0]["args"][0] == "lull" and done[0]["args"][4] == "1 min break"
+          and done[0]["args"][6].get("transient") == "True" and done[0]["args"][7] == 2000, str(done[0]["args"] if done else ""))
+    check("the break pauses the linked sound", wait_for(lambda: prop("PlaybackStatus") == "Paused", 3))
+    check("the timer's copy follows it into the break", TIMER_COPY.exists() and TIMER_COPY.read_text().startswith("1/1 6"),
+          TIMER_COPY.read_text().strip() if TIMER_COPY.exists() else "")
+    method("Quit", None, "org.mpris.MediaPlayer2")
+    try:
+        code = lull.wait(10)
+    except subprocess.TimeoutExpired:
+        code = None
+    check("a running timer is kept at quit", code == 0 and TIMER_COPY.exists())
+    timer_copy(118_000)
+    lull = Lull()
+    over = wait_for(lambda: popups("Break over"), 8)
+    check("the break's end says the timer stopped", bool(over) and over[0]["args"][4] == "lull timer stopped")
+    check("and its copy is gone", wait_for(lambda: not TIMER_COPY.exists(), 3))
+    method("Quit", None, "org.mpris.MediaPlayer2")
+    try:
+        lull.wait(10)
+    except subprocess.TimeoutExpired:
+        pass
+
     # Without a tray, closing quits; and Quit from the bus.
     fresh()
+    frames = count("window.first_frame")
     lull = Lull()
-    wait_for(lambda: count("window.first_frame") >= 5, 5)
+    wait_for(lambda: count("window.first_frame") > frames, 5)
     time.sleep(0.5)
     method("Quit", None, "org.mpris.MediaPlayer2")
     try:

@@ -1,4 +1,5 @@
-//! The window's three faces. Barlow Condensed and Plex Mono are built in, as in the Rust lull.
+//! The window's four faces. Barlow Condensed and Plex Mono are built in, as in the Rust lull, and
+//! the timer's digits are the floating glass's own.
 //! The body face is the system's Inter, as Slint found it, mapped so its pages are shared.
 
 const std = @import("std");
@@ -9,6 +10,7 @@ const canvas = @import("canvas.zig");
 
 const barlow = @embedFile("barlow.ttf");
 const plex = @embedFile("plex-mono.ttf");
+const digits = @embedFile("digits.ttf");
 
 /// Where the body face is looked for, first found wins. The last resort is Barlow.
 const body_paths = [_][*:0]const u8{
@@ -45,8 +47,10 @@ pub fn load(body: *[]const u8) canvas.Fonts {
             font.Font.init(barlow) catch unreachable,
             font.Font.init(barlow) catch unreachable,
             font.Font.init(plex) catch unreachable,
+            font.Font.init(digits) catch unreachable,
         },
-        .kerning = .{ font.Kerning.init(barlow), font.Kerning.init(barlow), font.Kerning.init(plex) },
+        // Digits are all one width, so a counting time never shifts.
+        .kerning = .{ font.Kerning.init(barlow), font.Kerning.init(barlow), font.Kerning.init(plex), null },
     };
     body.* = "built-in Barlow";
     for (body_paths) |path| {
@@ -68,4 +72,5 @@ test "the faces load" {
     const fonts = load(&body);
     try std.testing.expect(fonts.get(.mono).glyphIndex('0') != 0);
     try std.testing.expect(fonts.get(.body).glyphIndex('a') != 0);
+    for ("0123456789:") |c| try std.testing.expect(fonts.get(.digits).glyphIndex(c) != 0);
 }

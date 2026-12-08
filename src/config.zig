@@ -5,6 +5,7 @@ const sys = @import("sys.zig");
 const why = @import("why.zig");
 const timecode = @import("timecode.zig");
 const private_file = @import("private_file.zig");
+const plan = @import("timer/plan.zig");
 
 /// Shown by `--help`. The app's name is lowercase, as the user asked.
 pub const usage =
@@ -15,6 +16,8 @@ pub const usage =
     \\  lull --at 47:26      open at this time
     \\  lull --play          start playing straight away
     \\  lull --no-window     control it from the terminal instead
+    \\  lull --timer         open the window at the focus timer
+    \\  lull --focus 30/5    start a 30 minute focus with a 5 minute break now
     \\
     \\  Closing the window keeps it in the tray. Running lull again brings it back.
     \\  Tray: click shows or hides, middle-click plays or pauses, scroll changes the volume.
@@ -22,6 +25,7 @@ pub const usage =
     \\  Space        play or pause
     \\  Left, Right  back or forward 30 seconds
     \\  Down, Up     quieter or louder
+    \\  T            the focus timer
     \\  Ctrl+Q       fade out, remember the place and quit (also q in the terminal)
     \\
 ;
@@ -51,6 +55,10 @@ pub const Options = struct {
     play: bool = false,
     /// Use the terminal, not a window.
     no_window: bool = false,
+    /// Open the window at the Timer drawer.
+    timer: bool = false,
+    /// Start this focus and its break now.
+    focus: ?plan.Slot = null,
 };
 
 /// Parses arguments, not including the program name. Slices point into `args`.
@@ -78,6 +86,12 @@ pub fn parse(args: []const []const u8) why.Error!Request {
             }
             if (i + 2 < args.len) request.window.asked = std.fmt.parseInt(u64, args[i + 2], 10) catch null;
             return request;
+        } else if (eq(arg, "--timer")) {
+            options.timer = true;
+        } else if (eq(arg, "--focus")) {
+            i += 1;
+            const slot = if (i < args.len) plan.Slot.parse(args[i]) else null;
+            options.focus = slot orelse return why.fail(.usage, "--focus needs minutes like 30/5 (focus/break, 1 to 999)", .{});
         } else if (eq(arg, "--at")) {
             i += 1;
             const seconds = if (i < args.len) timecode.parse(args[i]) else null;
@@ -112,6 +126,8 @@ pub const Paths = struct {
     token: ?[]const u8,
     /// KDE's settings, read for reduced motion.
     desktop: sys.Path,
+    /// The desktop's config folder, watched for KDE's colours. Only read.
+    config: sys.Path,
 
     /// Reads the real environment.
     pub fn fromEnv() why.Error!Paths {
@@ -125,7 +141,8 @@ pub const Paths = struct {
         const state = (if (state_home) |s| sys.Path.join(&.{ s, "lull" }) else sys.Path.join(&.{ home, ".local/state/lull" })) catch return tooLong();
         const runtime = if (folder(get, "XDG_RUNTIME_DIR")) |r| sys.Path.from(r) catch return tooLong() else state;
         const config_home = folder(get, "XDG_CONFIG_HOME");
-        const desktop = (if (config_home) |c| sys.Path.join(&.{ c, "kdeglobals" }) else sys.Path.join(&.{ home, ".config/kdeglobals" })) catch return tooLong();
+        const config = (if (config_home) |c| sys.Path.from(c) else sys.Path.join(&.{ home, ".config" })) catch return tooLong();
+        const desktop = sys.Path.join(&.{ config.slice(), "kdeglobals" }) catch return tooLong();
         var token: ?[]const u8 = null;
         for ([_][]const u8{ "XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID" }) |name| {
             if (get(name)) |value| {
@@ -143,7 +160,29 @@ pub const Paths = struct {
             .runtime = runtime,
             .token = token,
             .desktop = desktop,
+            .config = config,
         };
+    }
+
+    /// The timer's slots.
+    pub fn slots(self: *const Paths) sys.Path {
+        return sys.Path.join(&.{ self.state.slice(), "slots" }) catch .{};
+    }
+
+    /// Where the glass was left.
+    pub fn glassPosition(self: *const Paths) sys.Path {
+        return sys.Path.join(&.{ self.state.slice(), "glass-position" }) catch .{};
+    }
+
+    /// The running timer's copy, for coming back after a crash. Gone at a restart of the PC.
+    pub fn timerCopy(self: *const Paths) sys.Path {
+        return sys.Path.join(&.{ self.runtime.slice(), "lull-timer" }) catch .{};
+    }
+
+    /// tomat's file of the same name, next to lull's folder, to start from on lull's first run.
+    pub fn tomatFile(self: *const Paths, leaf: []const u8) ?sys.Path {
+        const parent = self.state.parent() orelse return null;
+        return sys.Path.join(&.{ parent, "tomat", leaf }) catch null;
     }
 
     /// True if animations are turned off in KDE's settings. No file means animations are on.
@@ -196,8 +235,15 @@ test "reads a file, a time and play" {
     try testing.expect(got.run.play and !got.run.no_window);
 }
 
+test "reads the timer's options" {
+    const got = try parse(&.{ "--timer", "--focus", "30/5" });
+    try testing.expect(got.run.timer and got.run.focus.?.eql(.{ .focus = 30, .rest = 5 }));
+    const plain = try parse(&.{});
+    try testing.expect(!plain.run.timer and plain.run.focus == null);
+}
+
 test "refuses bad arguments" {
-    const bad = [_][]const []const u8{ &.{"--at"}, &.{ "--at", "x" }, &.{"--nope"}, &.{ "a", "b" } };
+    const bad = [_][]const []const u8{ &.{"--at"}, &.{ "--at", "x" }, &.{"--nope"}, &.{ "a", "b" }, &.{"--focus"}, &.{ "--focus", "0/5" }, &.{ "--focus", "30" }, &.{ "--focus", "1000/5" } };
     for (bad) |args| try testing.expect(std.meta.isError(parse(args)));
 }
 
@@ -216,4 +262,13 @@ fn fakeEnv(name: []const u8) ?[]const u8 {
 test "ignores relative XDG folders" {
     const paths = try Paths.fromLookup(fakeEnv);
     try testing.expectEqualStrings("/home/a/.local/state/lull", paths.state.slice());
+}
+
+test "the timer's files sit beside lull's state, and tomat's beside that" {
+    const paths = try Paths.fromLookup(fakeEnv);
+    try testing.expectEqualStrings("/home/a/.local/state/lull/slots", paths.slots().slice());
+    try testing.expectEqualStrings("/home/a/.local/state/lull/glass-position", paths.glassPosition().slice());
+    try testing.expectEqualStrings("/home/a/.local/state/tomat/slots", paths.tomatFile("slots").?.slice());
+    try testing.expectEqualStrings("/home/a/.config", paths.config.slice());
+    try testing.expectEqualStrings("/home/a/.config/kdeglobals", paths.desktop.slice());
 }

@@ -3,6 +3,7 @@
 //!
 //! Main sleeps in one `poll` on the signals, its mailbox, the window's socket, the bus thread's
 //! mailbox and the terminal, so any of them wakes it at once. Nothing here ever waits on the window.
+//! The focus timer's glass joins the same poll while a timer runs, and is closed when none does.
 
 const std = @import("std");
 const sys = @import("sys.zig");
@@ -22,6 +23,10 @@ const sounds = @import("sounds.zig");
 const host = @import("host.zig");
 const front = @import("front.zig");
 const remote_mod = @import("remote/mod.zig");
+const keeper_mod = @import("timer/keeper.zig");
+const cue = @import("timer/cue.zig");
+const plan = @import("timer/plan.zig");
+const Phase = @import("timer/timer.zig").Phase;
 const Opened = sounds.Opened;
 const Terminal = @import("terminal.zig").Terminal;
 const linux = std.os.linux;
@@ -55,6 +60,25 @@ const underrun_every: u64 = 60 * std.time.ns_per_s;
 const drop_above = 128;
 /// Exists once the "still in the tray" notice has been shown.
 const hint_marker = "tray-notice-shown";
+/// A chime that is still playing is looked at this often, to be reaped.
+const chime_check: u64 = 500 * ms;
+
+/// Something the timer did, as the sound hears of it.
+pub const TimerChange = enum { started, paused, resumed, rested, ended, stopped };
+
+/// What the sound does when the timer changes: play, pause, or null to leave it as it is.
+/// Only a timer that leads the sound touches it. A pause or resume during the break leaves it, and
+/// so do a stop and the break's end: the break already paused it, and what the person did since wins.
+pub fn soundFor(change: TimerChange, phase: ?Phase, linked: bool) ?bool {
+    if (!linked) return null;
+    return switch (change) {
+        .started => true,
+        .paused => if (phase == .focus) false else null,
+        .resumed => if (phase == .focus) true else null,
+        .rested => false,
+        .ended, .stopped => null,
+    };
+}
 
 /// What the window shows about trouble. The terminal shows it through the log lines.
 pub const Problem = link.Problem;
@@ -154,6 +178,8 @@ pub const App = struct {
     news: host.News = .{},
     /// The current window has requests buffered that the last read had no room for.
     window_more: bool = false,
+    /// The focus timer, its glass and its chime.
+    keeper: keeper_mod.Keeper = .{},
 
     pub fn init(terminal: Terminal, inbox: *Inbox, store: state_mod.Store, saved: state_mod.State) App {
         const now = sys.monoNs();
@@ -178,6 +204,16 @@ pub const App = struct {
         self.sendTitle();
         self.refresh();
         if (self.windowed) |w| if (w.window) |win| win.flush();
+    }
+
+    /// Starts a focus now, in place of any timer that runs: `--focus`.
+    pub fn startFocus(self: *App, slot: plan.Slot) void {
+        self.startTimer(slot, true);
+    }
+
+    /// The first window opens at the Timer drawer: `--timer`.
+    pub fn openTimerAtStart(self: *App) void {
+        if (self.windowed) |w| w.openTimer();
     }
 
     /// Starts the audio thread on a sound, paused.
@@ -210,6 +246,8 @@ pub const App = struct {
             // Only for the poll: handling asks below can retire and free this window.
             const window = if (self.windowed) |w| w.window else null;
             const polled_id: ?u64 = if (window) |w| w.id else null;
+            // Only for the poll too: a timer that stops below closes it.
+            const glass = self.keeper.glass;
             var fds = [_]linux.pollfd{
                 .{ .fd = signal_fd, .events = linux.POLL.IN, .revents = 0 },
                 .{ .fd = self.inbox.queue.wake_fd, .events = linux.POLL.IN, .revents = 0 },
@@ -218,6 +256,8 @@ pub const App = struct {
                 .{ .fd = if (window) |w| w.stderr else -1, .events = linux.POLL.IN, .revents = 0 },
                 .{ .fd = if (self.remote) |r| r.wake_fd else -1, .events = linux.POLL.IN, .revents = 0 },
                 .{ .fd = if (self.scanner) |sc| sc.wake_fd else -1, .events = linux.POLL.IN, .revents = 0 },
+                .{ .fd = if (glass) |g| g.displayFd() else -1, .events = linux.POLL.IN | if (glass != null and glass.?.blocked) @as(i16, linux.POLL.OUT) else 0, .revents = 0 },
+                .{ .fd = if (glass) |g| g.themeFd() else -1, .events = linux.POLL.IN, .revents = 0 },
             };
             const wake_at = self.nextWake(next_tick, next_save);
             const more = self.window_more and polled_id != null;
@@ -234,6 +274,8 @@ pub const App = struct {
                     }
                 }
             }
+            // First, while the glass polled is surely the one that is open.
+            if (glass != null and self.keeper.glass == glass) self.keeper.glassReady(fds[7].revents != 0, fds[8].revents != 0);
             if (fds[2].revents != 0) self.terminal.readKeys(self, onKey);
             if (fds[1].revents != 0) sys.drain(self.inbox.queue.wake_fd);
             while (self.inbox.queue.pop()) |event| self.onAudio(event);
@@ -266,6 +308,7 @@ pub const App = struct {
                 log.warn("window.stuck", "it didn't come up in 15 s");
                 self.windowGone() catch break;
             };
+            self.followTimer();
             self.periodicLog();
             if (sys.monoNs() >= next_save) {
                 self.save();
@@ -289,8 +332,9 @@ pub const App = struct {
             // Launches still waiting will never be taken: say so, and they start afresh.
             while (r.take()) |ask| if (ask == .launch) r.answer(ask.launch.caller, false);
         }
-        // Gone at once. The sound takes its second to fade.
+        // Gone at once. The sound takes its second to fade. A timer that runs carries on next time.
         if (self.windowed) |w| w.putAway();
+        self.keeper.finish();
         const finished = self.finish(reason);
         if (self.windowed) |w| w.finish();
         for (&self.lists) |*l| if (l.*) |*sent| {
@@ -323,6 +367,11 @@ pub const App = struct {
     }
 
     fn setPlaying(self: *App, playing: bool) void {
+        self.changePlaying(playing, true);
+    }
+
+    /// Plays or pauses. The timer's changes aren't logged: the line's time would say when it ran.
+    fn changePlaying(self: *App, playing: bool, logged: bool) void {
         const session = if (self.session) |*s| s else return;
         if (!session.player.send(if (playing) .play else .pause)) {
             log.warn("audio.busy", "a press was dropped: the audio thread is not answering");
@@ -335,7 +384,7 @@ pub const App = struct {
             if (self.problem == .no_device or self.problem == .no_server) self.problem = .none;
         }
         self.playing = playing;
-        log.notef(if (playing) "user.play" else "user.pause", "at={f}", .{clock(session.player.position())});
+        if (logged) log.notef(if (playing) "user.play" else "user.pause", "at={f}", .{clock(session.player.position())});
     }
 
     fn setVolume(self: *App, volume: u8) void {
@@ -501,6 +550,13 @@ pub const App = struct {
             .focused => |on| if (self.windowed) |w| w.setFocused(on),
             .seek => |seconds| self.seekTo(seconds *| rate),
             .list => self.sendList(),
+            .timer_save => |slots| _ = self.keeper.saveSlots(slots),
+            .timer_link => |on| _ = self.keeper.setLink(on),
+            // A start while one runs is a press on a drawer that hadn't caught up: ignored.
+            .timer_start => |slot| self.startTimer(slot, false),
+            .timer_pause => self.pauseTimer(true),
+            .timer_resume => self.pauseTimer(false),
+            .timer_stop => self.stopTimer(),
             .open => |o| {
                 for (&self.lists) |*l| if (l.*) |*sent| if (sent.number == o.list) {
                     if (o.row >= sent.files.paths.items.len) return;
@@ -614,20 +670,71 @@ pub const App = struct {
             .open => |path| {
                 if (self.openFromOutside(path.slice(), null)) self.setPlaying(true);
             },
+            .timer_pause => self.pauseTimer(true),
+            .timer_resume => self.pauseTimer(false),
+            .timer_stop => self.stopTimer(),
             .quit => self.closed = true,
         }
     }
 
     fn onLaunch(self: *App, launch: *const remote_mod.Launch) void {
-        log.notef("app.launched_again", "play={} at={?d} file={s}", .{ launch.play, launch.at, if (launch.file) |f| f.slice() else "None" });
+        log.notef("app.launched_again", "play={} at={?d} file={s} timer={}", .{ launch.play, launch.at, if (launch.file) |f| f.slice() else "None", launch.timer });
         // The window first: it is what the person is waiting to see.
         self.showFromOutside(launch.token.get());
+        if (launch.timer) if (self.windowed) |w| w.openTimer();
+        // Started after the sound below has its place, so the focus plays the sound asked for.
+        defer if (launch.focus) |slot| self.startTimer(slot, true);
         const start: ?u64 = if (launch.at) |seconds| seconds *| rate else null;
         if (launch.file) |file| {
             // Where to start goes with the file, so it can't land on another sound.
             if (!self.openFromOutside(file.slice(), start)) return;
         } else if (start) |frame| self.seekTo(frame);
         if (launch.play) self.setPlaying(true);
+    }
+
+    // ---- the timer ----
+
+    fn startTimer(self: *App, slot: plan.Slot, replace: bool) void {
+        if (!self.keeper.start(slot, sys.wallNs(), replace)) return;
+        self.timerMoved(.started);
+    }
+
+    fn pauseTimer(self: *App, on: bool) void {
+        if (!self.keeper.setPaused(on, sys.wallNs())) return;
+        self.timerMoved(if (on) .paused else .resumed);
+    }
+
+    fn stopTimer(self: *App) void {
+        if (!self.keeper.stop()) return;
+        self.timerMoved(.stopped);
+    }
+
+    /// The sound follows the timer, if the timer leads it and something is loaded.
+    fn timerMoved(self: *App, change: TimerChange) void {
+        const want = soundFor(change, self.keeper.phase(), self.keeper.saved.link_sound) orelse return;
+        if (want == self.playing or self.session == null) return;
+        self.changePlaying(want, false);
+    }
+
+    /// Counts the timer, says when a phase ended, and keeps the glass in step.
+    fn followTimer(self: *App) void {
+        const k = &self.keeper;
+        switch (k.tick(sys.wallNs())) {
+            .same => {},
+            .rest => self.timerEnded(.{ .focus = k.left() }, .rested),
+            .over => self.timerEnded(.round, .ended),
+        }
+        _ = k.reapChimes();
+        k.followGlass(if (self.windowed) |w| w.isUp() else false, sys.monoNs());
+    }
+
+    /// A chime, a popup that leaves no history, and the sound follows.
+    fn timerEnded(self: *App, ending: cue.Ending, change: TimerChange) void {
+        self.keeper.ring();
+        var buf: [32]u8 = undefined;
+        const words = cue.popup(ending, &buf);
+        if (self.remote) |r| r.notify(words.title, words.body);
+        self.timerMoved(change);
     }
 
     fn windowJustChanged(self: *const App) bool {
@@ -682,6 +789,7 @@ pub const App = struct {
             .position = position_now,
             .total = total,
             .volume = self.state.volume,
+            .timer = self.keeper.tray(),
         }, jumped);
     }
 
@@ -715,6 +823,11 @@ pub const App = struct {
         if (self.volume_changed) |changed| at = @min(at, changed + settles);
         if (self.seek_changed) |changed| at = @min(at, changed + settles);
         if (self.seeking) |s| at = @min(at, s.until);
+        const now = sys.monoNs();
+        if (self.keeper.nextWake(now)) |timer_at| at = @min(at, timer_at);
+        if (self.keeper.cue) |c| if (c.count > 0) {
+            at = @min(at, now + chime_check);
+        };
         if (self.windowed) |w| {
             if (w.starting) |since| at = @min(at, since + 15 * std.time.ns_per_s + ms);
             // Closed windows are collected, and a slow one's outbox retried.
@@ -748,6 +861,7 @@ pub const App = struct {
                 .volume = self.state.volume,
                 .handled = self.handled,
             });
+            w.showTimer(self.keeper.saved, self.keeper.view());
         } else {
             const label = switch (playback) {
                 .playing => "Playing",
@@ -835,3 +949,22 @@ pub const App = struct {
         }
     }
 };
+
+const testing = std.testing;
+
+test "the timer leads the sound: focus plays, the break pauses, the rest is left alone" {
+    try testing.expectEqual(@as(?bool, true), soundFor(.started, .focus, true));
+    try testing.expectEqual(@as(?bool, false), soundFor(.paused, .focus, true));
+    try testing.expectEqual(@as(?bool, true), soundFor(.resumed, .focus, true));
+    try testing.expectEqual(@as(?bool, false), soundFor(.rested, .rest, true));
+    // In the break, the person's play or pause wins.
+    try testing.expectEqual(@as(?bool, null), soundFor(.paused, .rest, true));
+    try testing.expectEqual(@as(?bool, null), soundFor(.resumed, .rest, true));
+    // The break's end keeps it paused, and a stop leaves it as it is.
+    try testing.expectEqual(@as(?bool, null), soundFor(.ended, null, true));
+    try testing.expectEqual(@as(?bool, null), soundFor(.stopped, null, true));
+    // Unlinked, the timer never touches it.
+    for (std.enums.values(TimerChange)) |change| {
+        try testing.expectEqual(@as(?bool, null), soundFor(change, .focus, false));
+    }
+}

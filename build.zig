@@ -12,6 +12,10 @@ const protocols = [_][]const u8{
     "protocols/fractional-scale-v1.xml",
     "protocols/cursor-shape-v1.xml",
     "protocols/xdg-activation-v1.xml",
+    // The timer's floating glass.
+    "protocols/wlr-layer-shell-unstable-v1.xml",
+    "protocols/ext-background-effect-v1.xml",
+    "protocols/xdg-output-unstable-v1.xml",
 };
 
 pub fn build(b: *std.Build) void {
@@ -54,6 +58,7 @@ pub fn build(b: *std.Build) void {
     module.addImport("protocol", protocol);
     module.addAnonymousImport("barlow.ttf", .{ .root_source_file = b.path("assets/BarlowCondensed-Medium.ttf") });
     module.addAnonymousImport("plex-mono.ttf", .{ .root_source_file = b.path("assets/IBMPlexMono-Regular.ttf") });
+    module.addAnonymousImport("digits.ttf", .{ .root_source_file = b.path("assets/digits.ttf") });
     module.addAnonymousImport("prototype-ring.rgb", .{ .root_source_file = b.path("tests/fixtures/prototype-ring.rgb") });
     module.addAnonymousImport("noise.opus", .{ .root_source_file = b.path("tests/fixtures/noise.opus") });
     const exe = b.addExecutable(.{ .name = "lull", .root_module = module });

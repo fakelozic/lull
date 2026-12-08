@@ -218,6 +218,49 @@ def input_storm():
                need={"user.play": 20, "user.pause": 20, "user.seek": 1, "user.volume": 1})
 
 
+def timer_storm():
+    """A minute of clicks and keys at the Timer pill and drawer: slots typed into, saved, started,
+    paused and stopped at random, the link switched, the drawer opened and shut, with the sound playing."""
+    copy = pathlib.Path("/sandbox/run/lull-timer")
+    if copy.exists():
+        copy.unlink()
+    run = Run("timer-storm", "--play")
+    run.wait_for("window.opened")
+    run.find()
+    starts, stops = [0], [0]
+
+    def watch():
+        was = False
+        while not run.done:
+            now = copy.exists()
+            if now and not was:
+                starts[0] += 1
+            elif was and not now:
+                stops[0] += 1
+            was = now
+            time.sleep(0.01)
+    threading.Thread(target=watch, daemon=True).start()
+    time.sleep(1)
+    fds, threads = run.open_files(), run.threads()
+    keys = [20, 20, 15, 15, 28, 57, 14, 111, 102, 107, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    end = time.monotonic() + 60
+    while time.monotonic() < end:
+        choice = random.random()
+        if choice < 0.15:
+            run.click(random.randint(260, 336), 25)
+        elif choice < 0.55:
+            run.click(random.randint(24, 336), random.randint(60, 300))
+        elif choice < 0.6:
+            run.click(56, 480)
+        else:
+            d.key(random.choice(keys))
+    time.sleep(2)
+    if copy.exists():
+        copy.unlink()
+    run.finish(note=f"timer starts {starts[0]}, stops {stops[0]}, fds {fds}->{run.open_files()} threads {threads}->{run.threads()}",
+               fail=None if starts[0] >= 3 else f"the timer started only {starts[0]} times")
+
+
 def huge_folder():
     music = WORK / "huge-folder"
     music.mkdir()
@@ -415,7 +458,7 @@ def no_display():
     run.finish(expect=(0,) if alive else (), need={"window.gave_up": 1, "audio.connected": 1})
 
 
-TESTS = (soak, input_storm, huge_folder, sound_switches, many_scripts, enormous_folder, hostile_list, crash_storm,
+TESTS = (soak, input_storm, timer_storm, huge_folder, sound_switches, many_scripts, enormous_folder, hostile_list, crash_storm,
          frozen_window, scales, scale_3, no_display)
 if __name__ == "__main__":
     for test in TESTS:

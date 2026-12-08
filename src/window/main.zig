@@ -420,11 +420,13 @@ const Window = struct {
                 // Shift and Control are modifiers 0 and 2 in every xkb keymap KDE ships.
                 .modifiers => |e| {
                     self.shift = e.mods_depressed & 1 != 0;
+                    self.ui.shift = self.shift;
                     self.ui.ctrl = e.mods_depressed & 4 != 0;
                 },
                 .leave => {
                     self.repeat_key = null;
                     self.shift = false;
+                    self.ui.shift = false;
                     self.ui.ctrl = false;
                 },
                 else => {},
@@ -455,6 +457,7 @@ const Window = struct {
             self.keyboard = 0;
             self.repeat_key = null;
             self.shift = false;
+            self.ui.shift = false;
             self.ui.ctrl = false;
         }
     }
@@ -473,23 +476,44 @@ const Window = struct {
         const shape = switch (want) {
             .default => S.default,
             .pointer => S.pointer,
+            .text => S.text,
         };
         p.wp_cursor_shape_device_v1.set_shape(&self.conn, self.cursor, self.pointer_serial, shape) catch {};
         self.shown_cursor = want;
     }
 
-    /// Linux key codes to what the window understands, so no keymap is needed.
+    /// Linux key codes to what the window understands, so no keymap is needed. The digits are
+    /// the same on every layout KDE ships, top row and keypad alike.
     fn keyOf(self: *const Window, code: u32) ui_mod.Key {
         return switch (code) {
             1 => .escape,
+            // 1 to 9, then 0.
+            2...10 => .{ .digit = @intCast('1' + code - 2) },
+            11 => .{ .digit = '0' },
+            14 => .backspace,
             15 => if (self.shift) .backtab else .tab,
             16 => if (self.ui.ctrl) .quit else .other,
+            20 => if (self.ui.ctrl) .other else .timer,
             28, 96 => .enter,
+            30 => if (self.ui.ctrl) .select_all else .other,
             57 => .space,
+            71 => .{ .digit = '7' },
+            72 => .{ .digit = '8' },
+            73 => .{ .digit = '9' },
+            75 => .{ .digit = '4' },
+            76 => .{ .digit = '5' },
+            77 => .{ .digit = '6' },
+            79 => .{ .digit = '1' },
+            80 => .{ .digit = '2' },
+            81 => .{ .digit = '3' },
+            82 => .{ .digit = '0' },
+            102 => .home,
             103 => .up,
             105 => .left,
             106 => .right,
+            107 => .end,
             108 => .down,
+            111 => .delete,
             else => .other,
         };
     }
@@ -503,7 +527,7 @@ const Window = struct {
         self.ui.key(k, false);
         if (k == .quit) return self.closeWindow(.quit);
         const repeats = switch (k) {
-            .left, .right, .up, .down, .space, .enter => true,
+            .left, .right, .up, .down, .space, .enter, .digit, .backspace, .delete => true,
             else => false,
         };
         if (repeats and self.repeat_rate > 0) {
@@ -661,6 +685,12 @@ const Window = struct {
         if (self.ui.dirty) {
             self.redraw = self.whole();
             self.ui.dirty = false;
+            self.ui.timer_dirty = false;
+        }
+        if (self.ui.timer_dirty) {
+            // A second of the timer: the pill, and the drawer if open, not the whole window.
+            self.redraw = self.redraw.join(self.ui.timerArea(&self.canvasView()));
+            self.ui.timer_dirty = false;
         }
         const scale = self.drawScale();
         const w: usize = (@as(usize, link.window_width) * scale + scale_one / 2) / scale_one;

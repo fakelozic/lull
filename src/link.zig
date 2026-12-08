@@ -5,6 +5,8 @@
 const std = @import("std");
 const rate = @import("timecode.zig").rate;
 const visual = @import("visual/ripples.zig");
+const plan = @import("timer/plan.zig");
+const Phase = @import("timer/timer.zig").Phase;
 
 pub const Levels = visual.Levels;
 pub const bands = visual.bands;
@@ -87,6 +89,31 @@ pub const Rows = struct {
     }
 };
 
+/// A running timer, as the window shows it.
+pub const Timer = struct {
+    phase: Phase,
+    paused: bool,
+    /// Seconds left in this phase, rounded up.
+    seconds: u32,
+    /// The phase's whole length in seconds, for the bar under the time.
+    total: u32,
+    /// The minutes of the break to come, or null in the break: after it, the timer stops.
+    next: ?u16,
+};
+
+/// The timer, or none.
+pub const TimerView = union(enum) {
+    off,
+    on: Timer,
+
+    pub fn eql(a: TimerView, b: TimerView) bool {
+        return std.meta.eql(a, b);
+    }
+};
+
+/// The longest phase there is, in seconds: 999 minutes.
+const most_phase: u32 = @as(u32, plan.most) * 60;
+
 /// Longer than any sound lasts (136 years). Times past it are refused when read, so everything
 /// that works with times, the window's sliders and seeks included, can count on them fitting.
 pub const most_seconds: u64 = 1 << 32;
@@ -114,6 +141,12 @@ pub const ToWindow = union(enum) {
     levels: struct { delay_ms: u16, levels: Levels },
     /// More bytes the window may keep for pixels. A grant only ever grows.
     grant: usize,
+    /// The timer's three slots and whether it leads the sound.
+    timer_plan: plan.Saved,
+    /// The timer: sent when it changes, which is once a second while it counts.
+    timer_state: TimerView,
+    /// Open the Timer drawer (`lull --timer`).
+    open_timer,
 
     /// Reads a line without its newline. Null if malformed. Strings point into `line`.
     pub fn decode(line: []const u8) ?ToWindow {
@@ -147,6 +180,34 @@ pub const ToWindow = union(enum) {
             if (parts.next() != null) return null;
             return .{ .grant = bytes };
         }
+        if (std.mem.eql(u8, kind, "P")) {
+            const slots = plan.Slots.parse(parts.next() orelse return null) orelse return null;
+            const link_sound = flag(parts.next()) orelse return null;
+            if (parts.next() != null) return null;
+            return .{ .timer_plan = .{ .slots = slots, .link_sound = link_sound } };
+        }
+        if (std.mem.eql(u8, kind, "C")) {
+            const phase_word = parts.next() orelse return null;
+            if (std.mem.eql(u8, phase_word, "off")) {
+                if (parts.next() != null) return null;
+                return .{ .timer_state = .off };
+            }
+            const phase: Phase = if (std.mem.eql(u8, phase_word, "focus")) .focus else if (std.mem.eql(u8, phase_word, "break")) .rest else return null;
+            const paused = flag(parts.next()) orelse return null;
+            const seconds = number(u32, parts.next()) orelse return null;
+            const total = number(u32, parts.next()) orelse return null;
+            if (total == 0 or total > most_phase or seconds > total) return null;
+            const next_word = parts.next() orelse return null;
+            const next: ?u16 = if (std.mem.eql(u8, next_word, "stop")) null else number(u16, next_word) orelse return null;
+            if (next) |minutes| if (minutes == 0 or minutes > plan.most or phase != .focus) return null;
+            if (next == null and phase == .focus) return null;
+            if (parts.next() != null) return null;
+            return .{ .timer_state = .{ .on = .{ .phase = phase, .paused = paused, .seconds = seconds, .total = total, .next = next } } };
+        }
+        if (std.mem.eql(u8, kind, "O")) {
+            if (parts.next() != null) return null;
+            return .open_timer;
+        }
         if (std.mem.eql(u8, kind, "L")) {
             const delay_ms = number(u16, parts.next()) orelse return null;
             const hex = parts.next() orelse return null;
@@ -172,6 +233,27 @@ pub fn writeStatus(out: *std.Io.Writer, s: Status) std.Io.Writer.Error!void {
 /// Writes one Grant line, newline included.
 pub fn writeGrant(out: *std.Io.Writer, bytes: usize) std.Io.Writer.Error!void {
     try out.print("G\t{d}\n", .{bytes});
+}
+
+/// Writes one timer Plan line, newline included.
+pub fn writeTimerPlan(out: *std.Io.Writer, saved: plan.Saved) std.Io.Writer.Error!void {
+    try out.print("P\t{f}\t{d}\n", .{ saved.slots, @intFromBool(saved.link_sound) });
+}
+
+/// Writes one timer state (Clock) line, newline included.
+pub fn writeTimerState(out: *std.Io.Writer, view: TimerView) std.Io.Writer.Error!void {
+    const t = switch (view) {
+        .off => return out.writeAll("C\toff\n"),
+        .on => |t| t,
+    };
+    const phase = if (t.phase == .focus) "focus" else "break";
+    try out.print("C\t{s}\t{d}\t{d}\t{d}\t", .{ phase, @intFromBool(t.paused), t.seconds, t.total });
+    if (t.next) |minutes| try out.print("{d}\n", .{minutes}) else try out.writeAll("stop\n");
+}
+
+/// Writes one Open-timer line, newline included.
+pub fn writeOpenTimer(out: *std.Io.Writer) std.Io.Writer.Error!void {
+    try out.writeAll("O\n");
 }
 
 /// Writes one Title line, newline included.
@@ -231,6 +313,15 @@ pub const Request = union(enum) {
     quit,
     /// The window gained or lost focus, so a tray click knows whether to hide it or raise it.
     focused: bool,
+    /// Keep these slots: a field was edited.
+    timer_save: plan.Slots,
+    /// Start this slot's focus.
+    timer_start: plan.Slot,
+    timer_pause,
+    timer_resume,
+    timer_stop,
+    /// Whether the timer leads the sound.
+    timer_link: bool,
 
     /// One line, newline included, carrying the request's number.
     pub fn encode(self: Request, buf: *[64]u8, request_number: u64) []const u8 {
@@ -245,6 +336,12 @@ pub const Request = union(enum) {
             .closed => std.fmt.bufPrint(buf, "{d} closed\n", .{request_number}),
             .quit => std.fmt.bufPrint(buf, "{d} quit\n", .{request_number}),
             .focused => |on| std.fmt.bufPrint(buf, "{d} focused {d}\n", .{ request_number, @intFromBool(on) }),
+            .timer_save => |s| std.fmt.bufPrint(buf, "{d} timer_save {f},{f},{f}\n", .{ request_number, s.slot[0], s.slot[1], s.slot[2] }),
+            .timer_start => |s| std.fmt.bufPrint(buf, "{d} timer_start {f}\n", .{ request_number, s }),
+            .timer_pause => std.fmt.bufPrint(buf, "{d} timer_pause\n", .{request_number}),
+            .timer_resume => std.fmt.bufPrint(buf, "{d} timer_resume\n", .{request_number}),
+            .timer_stop => std.fmt.bufPrint(buf, "{d} timer_stop\n", .{request_number}),
+            .timer_link => |on| std.fmt.bufPrint(buf, "{d} timer_link {d}\n", .{ request_number, @intFromBool(on) }),
         } catch unreachable;
     }
 
@@ -266,7 +363,23 @@ pub const Request = union(enum) {
             .closed
         else if (eq(u8, name, "quit") and value == null)
             .quit
-        else if (eq(u8, name, "focused"))
+        else if (eq(u8, name, "timer_pause") and value == null)
+            .timer_pause
+        else if (eq(u8, name, "timer_resume") and value == null)
+            .timer_resume
+        else if (eq(u8, name, "timer_stop") and value == null)
+            .timer_stop
+        else if (eq(u8, name, "timer_link"))
+            .{ .timer_link = flag(value) orelse return null }
+        else if (eq(u8, name, "timer_start"))
+            .{ .timer_start = slotOf(value orelse return null) orelse return null }
+        else if (eq(u8, name, "timer_save")) blk: {
+            var slots: plan.Slots = undefined;
+            var words = std.mem.splitScalar(u8, value orelse return null, ',');
+            for (&slots.slot) |*one| one.* = slotOf(words.next() orelse return null) orelse return null;
+            if (words.next() != null) return null;
+            break :blk .{ .timer_save = slots };
+        } else if (eq(u8, name, "focused"))
             .{ .focused = flag(value) orelse return null }
         else if (eq(u8, name, "play"))
             .{ .set_playing = flag(value) orelse return null }
@@ -297,6 +410,12 @@ fn flag(value: ?[]const u8) ?bool {
     if (std.mem.eql(u8, text, "0")) return false;
     if (std.mem.eql(u8, text, "1")) return true;
     return null;
+}
+
+/// `25/5`, digits only, both from 1 to 999 minutes.
+fn slotOf(text: []const u8) ?plan.Slot {
+    const slash = std.mem.findScalar(u8, text, '/') orelse return null;
+    return plan.Slot.init(number(u16, text[0..slash]) orelse return null, number(u16, text[slash + 1 ..]) orelse return null);
 }
 
 /// Digits only: no sign, no spaces, no underscores.
@@ -340,6 +459,9 @@ fn roundTrip(message: ToWindow) !ToWindow {
         .title => |t| try writeTitle(&w, t),
         .levels => |l| try writeLevels(&w, l.delay_ms, l.levels),
         .grant => |bytes| try writeGrant(&w, bytes),
+        .timer_plan => |saved| try writeTimerPlan(&w, saved),
+        .timer_state => |view| try writeTimerState(&w, view),
+        .open_timer => try writeOpenTimer(&w),
         .sounds => unreachable,
     }
     const line = w.buffered();
@@ -395,7 +517,14 @@ test "a huge folder still makes a line the window accepts" {
 }
 
 test "every request survives the trip" {
-    const all = [_]Request{ .hello, .{ .set_playing = true }, .{ .set_playing = false }, .{ .seek = 2846 }, .{ .volume = 45 }, .list, .{ .open = .{ .list = 4, .row = 3 } }, .{ .watch = true }, .closed, .quit, .{ .focused = true } };
+    const all = [_]Request{
+        .hello,                                .{ .set_playing = true },                                                                                                      .{ .set_playing = false },
+        .{ .seek = 2846 },                     .{ .volume = 45 },                                                                                                             .list,
+        .{ .open = .{ .list = 4, .row = 3 } }, .{ .watch = true },                                                                                                            .closed,
+        .quit,                                 .{ .focused = true },                                                                                                          .{ .timer_start = .{ .focus = 25, .rest = 5 } },
+        .timer_pause,                          .timer_resume,                                                                                                                 .timer_stop,
+        .{ .timer_link = false },              .{ .timer_save = .{ .slot = .{ .{ .focus = 999, .rest = 999 }, .{ .focus = 1, .rest = 1 }, .{ .focus = 60, .rest = 10 } } } }, .{ .timer_link = true },
+    };
     for (all) |request| {
         var buf: [64]u8 = undefined;
         const line = request.encode(&buf, 12);
@@ -406,9 +535,34 @@ test "every request survives the trip" {
 }
 
 test "bad requests are refused" {
-    for ([_][]const u8{ "", "x hello", "1 volume 101", "1 seek -1", "1 seek 999999999999999", "1 open /etc/passwd", "1 open 3", "1 play 2", "1 hello 2", "1 volume +5" }) |bad| {
+    for ([_][]const u8{
+        "",                       "x hello",                          "1 volume 101",                 "1 seek -1",        "1 seek 999999999999999",
+        "1 open /etc/passwd",     "1 open 3",                         "1 play 2",                     "1 hello 2",        "1 volume +5",
+        "1 timer_start 0/5",      "1 timer_start 1000/5",             "1 timer_start +5/5",           "1 timer_start 25", "1 timer_start 25/5/5",
+        "1 timer_save 15/5,30/5", "1 timer_save 15/5,30/5,60/10,1/1", "1 timer_save 15/5 30/5 60/10", "1 timer_link 2",   "1 timer_pause 1",
+        "1 timer_stop x",         "1 timer_save 15/5,30/5,0/10",
+    }) |bad| {
         try testing.expect(Request.decode(bad) == null);
     }
+}
+
+test "the timer survives the trip, and impossible timers are refused" {
+    const saved: plan.Saved = .{ .slots = .{ .slot = .{ .{ .focus = 25, .rest = 5 }, .{ .focus = 50, .rest = 10 }, .{ .focus = 999, .rest = 1 } } }, .link_sound = false };
+    try testing.expect((try roundTrip(.{ .timer_plan = saved })).timer_plan.eql(saved));
+    try testing.expect((try roundTrip(.{ .timer_plan = .{} })).timer_plan.link_sound);
+    const views = [_]TimerView{
+        .off,
+        .{ .on = .{ .phase = .focus, .paused = false, .seconds = 1500, .total = 1500, .next = 5 } },
+        .{ .on = .{ .phase = .focus, .paused = true, .seconds = 0, .total = 59_940, .next = 999 } },
+        .{ .on = .{ .phase = .rest, .paused = false, .seconds = 61, .total = 300, .next = null } },
+    };
+    for (views) |view| try testing.expect((try roundTrip(.{ .timer_state = view })).timer_state.eql(view));
+    try testing.expect(try roundTrip(.open_timer) == .open_timer);
+    for ([_][]const u8{
+        "C",                        "C\ton",                    "C\tfocus\t0\t10\t5\t5", "C\tfocus\t0\t10\t0\t5", "C\tfocus\t0\t1\t59941\t5",
+        "C\tbreak\t0\t1\t60\t5",    "C\tfocus\t0\t1\t60\tstop", "C\tfocus\t2\t1\t60\t5", "C\tfocus\t0\t1\t60\t0", "C\toff\t1",
+        "C\tfocus\t0\t1\t60\t5\tx", "P\t15/5 30/5\t1",          "P\t15/5 30/5 60/10\t2", "P\t15/5 30/5 60/10",    "O\t1",
+    }) |bad| try testing.expect(ToWindow.decode(bad) == null);
 }
 
 test "names cannot forge a second message" {
@@ -431,7 +585,15 @@ test "fuzz: no line from the window can crash the sound process" {
     const fuzz = @import("fuzz.zig");
     var rng = fuzz.Rng.init(0x7265712e);
     var buf: [4352]u8 = undefined;
-    const samples = [_][]const u8{ "1 hello", "2 play 1", "3 play 0", "4 seek 2846", "5 volume 45", "6 list", "7 open 4 3", "8 watch 1", "9 closed", "10 quit", "11 focused 1", "18446744073709551615 seek 18446744073709551615", "1 open 18446744073709551615 99999" };
+    const samples = [_][]const u8{
+        "1 hello",                           "2 play 1",                                   "3 play 0",                      "4 seek 2846",
+        "5 volume 45",                       "6 list",                                     "7 open 4 3",                    "8 watch 1",
+        "9 closed",                          "10 quit",                                    "11 focused 1",                  "18446744073709551615 seek 18446744073709551615",
+        "1 open 18446744073709551615 99999", "12 timer_start 25/5",                        "13 timer_save 15/5,30/5,60/10", "14 timer_pause",
+        "15 timer_resume",                   "16 timer_stop",                              "17 timer_link 0",               "18 timer_start 999/999",
+        "C\tfocus\t0\t1500\t1500\t5",        "C\tbreak\t1\t61\t300\tstop",                 "C\toff",                        "P\t15/5 30/5 60/10\t1",
+        "O",                                 "C\tfocus\t0\t4294967295\t4294967295\t65535",
+    };
     for (0..fuzz.rounds * 50) |_| {
         const line = rng.text(&buf, &samples);
         if (Request.decode(line)) |n| {

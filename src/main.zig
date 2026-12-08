@@ -22,6 +22,7 @@ const window = @import("window/main.zig");
 const front = @import("front.zig");
 const remote_mod = @import("remote/mod.zig");
 const bus = @import("remote/bus.zig");
+const Keeper = @import("timer/keeper.zig").Keeper;
 
 const rate = @import("timecode.zig").rate;
 
@@ -116,7 +117,7 @@ fn lockOrHandOver(options: config.Options, paths: *const config.Paths) why.Error
         const busy = if (state_mod.lock(paths.runtime.slice())) |fd| return fd else |e| e;
         if (busy != error.Usage) return busy;
         const saved = why.last;
-        switch (bus.handOver(paths.token, options.play, options.at, file)) {
+        switch (bus.handOver(paths.token, options.play, options.at, file, .{ .open = options.timer, .focus = options.focus })) {
             .done => {
                 log.note("app.handed_over", "lull was running, so it took this launch");
                 return null;
@@ -182,7 +183,17 @@ fn play(options: config.Options, paths: *const config.Paths, store: state_mod.St
     app.remote = remote;
     app.setFolders(paths.music.slice(), paths.state.slice());
     app.setProblem(first.?.problem);
+    app.keeper = Keeper.load(.{
+        .slots = paths.slots(),
+        .copy = paths.timerCopy(),
+        .glass = .{ .config = paths.config, .position = paths.glassPosition() },
+        .tomat_slots = paths.tomatFile("slots"),
+        .tomat_position = paths.tomatFile("glass-position"),
+    }, sys.wallNs());
     if (first.?.opened) |opened| try app.load(opened);
+    // After the sound is loaded, so a focus that leads it can play it.
+    if (options.focus) |slot| app.startFocus(slot);
+    if (options.timer) app.openTimerAtStart();
     app.showNow();
     running = true;
     const result = app.run(stop, options.play);
@@ -263,4 +274,15 @@ test {
     _ = @import("front.zig");
     _ = @import("sounds.zig");
     _ = @import("spawn.zig");
+    _ = @import("timer/plan.zig");
+    _ = @import("timer/timer.zig");
+    _ = @import("timer/fields.zig");
+    _ = @import("timer/theme.zig");
+    _ = @import("timer/cue.zig");
+    _ = @import("timer/glass.zig");
+    _ = @import("timer/glass/shape.zig");
+    _ = @import("timer/glass/place.zig");
+    _ = @import("timer/glass/palette.zig");
+    _ = @import("timer/glass/paint.zig");
+    _ = @import("timer/keeper.zig");
 }

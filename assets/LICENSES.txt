@@ -1,7 +1,8 @@
-Fonts bundled into Lull, both under the SIL Open Font License 1.1 (text below):
+Fonts bundled into Lull, all under the SIL Open Font License 1.1 (text below):
 
 - BarlowCondensed-Medium.ttf: Copyright 2017 The Barlow Project Authors (https://github.com/jpt/barlow)
 - IBMPlexMono-Regular.ttf: Copyright 2017 IBM Corp. All rights reserved.
+- digits.ttf: the characters 0-9 and the colon from JetBrains Mono NL Bold 2.304. Copyright 2020 The JetBrains Mono NL Project Authors (https://github.com/JetBrains/JetBrainsMonoNL). JetBrains Mono is a trademark of JetBrains s.r.o.
 
 SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
 -----------------------------------------------------------

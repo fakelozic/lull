@@ -5,6 +5,7 @@ const sys = @import("sys.zig");
 const log = @import("log.zig");
 const link = @import("link.zig");
 const host = @import("host.zig");
+const plan = @import("timer/plan.zig");
 const Window = host.Window;
 
 /// Restarts allowed inside `restart_window`.
@@ -54,6 +55,11 @@ pub const Windowed = struct {
     next_id: u64 = 1,
     opened: bool = false,
     sent: ?link.Status = null,
+    /// The timer's slots and state as the window last had them.
+    sent_plan: ?plan.Saved = null,
+    sent_timer: ?link.TimerView = null,
+    /// The window is to show the Timer drawer, once there is room to say so.
+    open_timer: bool = false,
     /// The running window is still to say hello, since this.
     starting: ?u64 = null,
     /// A restart is waiting for leaving windows to give back their memory or their places.
@@ -85,6 +91,8 @@ pub const Windowed = struct {
         self.next_id += 1;
         self.window = try Window.start(id, self.run[0..self.run_len], token, grant);
         self.sent = null;
+        self.sent_plan = null;
+        self.sent_timer = null;
         self.title_len = 0;
         self.dropList();
         self.starting = sys.monoNs();
@@ -177,6 +185,8 @@ pub const Windowed = struct {
         if (self.old) |old| self.retire(old, false);
         self.old = null;
         self.sent = null;
+        self.sent_plan = null;
+        self.sent_timer = null;
     }
 
     /// Brings the window up, with focus if `token` allows it. Wayland can't raise an existing window
@@ -270,6 +280,39 @@ pub const Windowed = struct {
         link.writeStatus(&out, status) catch return;
         w.commit(&out);
         self.sent = status;
+    }
+
+    /// Sends the timer's slots and state, each if it changed. While a timer runs the state changes
+    /// once a second, and is sent only while the window is up.
+    pub fn showTimer(self: *Windowed, saved: plan.Saved, view: link.TimerView) void {
+        const w = self.window orelse return;
+        if (self.sent_plan == null or !self.sent_plan.?.eql(saved)) {
+            if (w.room() < 128) return;
+            var out = w.draft();
+            link.writeTimerPlan(&out, saved) catch return;
+            w.commit(&out);
+            self.sent_plan = saved;
+        }
+        if (self.sent_timer == null or !self.sent_timer.?.eql(view)) {
+            if (w.room() < 128) return;
+            var out = w.draft();
+            link.writeTimerState(&out, view) catch return;
+            w.commit(&out);
+            self.sent_timer = view;
+        }
+        // After the plan and state, so the drawer opens on what is true.
+        if (self.open_timer) {
+            if (w.room() < 16) return;
+            var out = w.draft();
+            link.writeOpenTimer(&out) catch return;
+            w.commit(&out);
+            self.open_timer = false;
+        }
+    }
+
+    /// The window is to open the Timer drawer: `--timer`, now or from a second launch.
+    pub fn openTimer(self: *Windowed) void {
+        self.open_timer = true;
     }
 
     /// The window went away without being closed: start another, within reason.
