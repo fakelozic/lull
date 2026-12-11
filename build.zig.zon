@@ -3,6 +3,13 @@
     .version = "0.1.0",
     .fingerprint = 0x8fc234c4ceff8083,
     .minimum_zig_version = "0.17.1",
-    .dependencies = .{},
+    .dependencies = .{
+        // zui at a pushed commit. To work on both at once, point it at a checkout instead:
+        // `.zui = .{ .path = "../zui" },`
+        .zui = .{
+            .url = "git+https://github.com/fakelozic/zui#6f709a93d15e6f04962be0bd3f56136bd6e308e64407066bdd6261595fd93ac4",
+            .hash = "zui-0.0.0-AKvLmNkzJwB31Lwkgy-oYL6rPVEodiJESzhvmlE4VKaY",
+        },
+    },
     .paths = .{ "build.zig", "build.zig.zon", "src", "tests", "LICENSE", "README.md" },
 }

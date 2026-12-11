@@ -3,9 +3,9 @@
 
 const std = @import("std");
 const testing = std.testing;
-const sys = @import("../sys.zig");
+const sys = @import("zui").os.sys;
 const media = @import("../media.zig");
-const private_file = @import("../private_file.zig");
+const private_file = @import("zui").os.private_file;
 const Opus = @import("opusfile.zig").Opus;
 const engine_mod = @import("../audio/engine.zig");
 const rate = @import("../timecode.zig").rate;

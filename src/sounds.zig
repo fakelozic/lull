@@ -1,15 +1,15 @@
 //! Opens sounds and builds the Sounds list. Only ever reads.
 
 const std = @import("std");
-const sys = @import("sys.zig");
+const sys = @import("zui").os.sys;
 const why = @import("why.zig");
 const track = @import("track.zig");
 const media = @import("media.zig");
 const player = @import("audio/player.zig");
 const Opus = @import("ffi/opusfile.zig").Opus;
 const link = @import("link.zig");
-const sync = @import("sync.zig");
-const log = @import("log.zig");
+const sync = @import("zui").os.sync;
+const log = @import("zui").os.log;
 const rate = @import("timecode.zig").rate;
 
 /// The most rows the list offers.

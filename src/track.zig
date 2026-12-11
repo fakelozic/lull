@@ -1,7 +1,7 @@
 //! Finds focus sounds. Only ever reads.
 
 const std = @import("std");
-const sys = @import("sys.zig");
+const sys = @import("zui").os.sys;
 const why = @import("why.zig");
 const media = @import("media.zig");
 const linux = std.os.linux;
@@ -164,7 +164,7 @@ pub fn headline(name: []const u8, buf: []u8) Headline {
 }
 
 const testing = std.testing;
-const private_file = @import("private_file.zig");
+const private_file = @import("zui").os.private_file;
 
 test "names split into the sound and what tells it apart" {
     var buf: [64]u8 = undefined;

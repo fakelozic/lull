@@ -2,8 +2,8 @@
 
 const std = @import("std");
 const shape = @import("shape.zig");
-const private_file = @import("../../private_file.zig");
-const sys = @import("../../sys.zig");
+const private_file = @import("zui").os.private_file;
+const sys = @import("zui").os.sys;
 
 /// The gap it keeps from an edge it snapped to, and its gap from the top at first.
 pub const gap: i32 = 12;

@@ -5,14 +5,22 @@
 //! The Rust lull had zbus and ksni do this. Here every message is written out, and everything that
 //! comes in is bounded: arguments are checked, at most 16 calls are handled per wake, and asks
 //! reach main through a mailbox that drops floods.
+//!
+//! On zui: the connection and wire are `zui.dbus`, and the tray item with its menu is
+//! `zui.dbus.tray`, which was taken from this file. What stays is lull's: MPRIS, the second
+//! launch, the notices, and what the tray shows and does.
 
 const std = @import("std");
-const sys = @import("../sys.zig");
-const log = @import("../log.zig");
+const sys = @import("zui").os.sys;
+const log = @import("zui").os.log;
 const link = @import("../link.zig");
 const timecode = @import("../timecode.zig");
-const wire = @import("../dbus/wire.zig");
-const Conn = @import("../dbus/conn.zig").Conn;
+const config = @import("../config.zig");
+const zdbus = @import("zui").dbus;
+const wire = zdbus.wire;
+const Conn = zdbus.Conn;
+const Buffers = zdbus.conn.Buffers;
+const tray_mod = zdbus.tray;
 const icon = @import("icon.zig");
 const mod = @import("mod.zig");
 const plan = @import("../timer/plan.zig");
@@ -24,23 +32,14 @@ const linux = std.os.linux;
 const rate = timecode.rate;
 const dbus_name = "org.freedesktop.DBus";
 const dbus_path = "/org/freedesktop/DBus";
-const watcher_name = "org.kde.StatusNotifierWatcher";
-const item_path = "/StatusNotifierItem";
-const menu_path = "/MenuBar";
 const mpris_root = "org.mpris.MediaPlayer2";
 const mpris_player = "org.mpris.MediaPlayer2.Player";
 const control = "local.lull.Control1";
-const sni = "org.kde.StatusNotifierItem";
-const dbusmenu = "com.canonical.dbusmenu";
 const properties = "org.freedesktop.DBus.Properties";
 const no_track = "/org/mpris/MediaPlayer2/TrackList/NoTrack";
 /// Calls handled before main's nudges get a look in.
 const calls_per_wake = 16;
-/// One wheel notch.
-const notch: i32 = 120;
 const volume_step: i16 = 5;
-/// Activation tokens kept: a click uses one, so only the last few can ever matter.
-const most_tokens = 4;
 
 const err_unknown_method = "org.freedesktop.DBus.Error.UnknownMethod";
 const err_unknown_object = "org.freedesktop.DBus.Error.UnknownObject";
@@ -51,43 +50,79 @@ const err_invalid_args = "org.freedesktop.DBus.Error.InvalidArgs";
 const err_access_denied = "org.freedesktop.DBus.Error.AccessDenied";
 const err_failed = "org.freedesktop.DBus.Error.Failed";
 
-const Pending = enum { mpris_name, tray_name, register, notify, popup };
+const Pending = enum { mpris_name, notify, popup };
 
 const Icons = struct {
     var playing: icon.Pixmaps = undefined;
     var paused: icon.Pixmaps = undefined;
+    var playing_set: [icon.sizes.len]tray_mod.Pixmap = undefined;
+    var paused_set: [icon.sizes.len]tray_mod.Pixmap = undefined;
+
+    fn draw() void {
+        icon.draw(&playing, true);
+        icon.draw(&paused, false);
+        for (icon.sizes, 0..) |size, i| {
+            playing_set[i] = .{ .width = @intCast(size), .height = @intCast(size), .argb = playing.of(i) };
+            paused_set[i] = .{ .width = @intCast(size), .height = @intCast(size), .argb = paused.of(i) };
+        }
+    }
+};
+
+/// What the tray shows, with room for its text. Two take turns: zui compares the look it shows
+/// with the next one, so the old one's text must stay put until it has.
+const Look = struct {
+    menu: [6]tray_mod.MenuItem = undefined,
+    menu_len: usize = 0,
+    title: [256]u8 = undefined,
+    title_len: usize = 0,
+    tip: [128]u8 = undefined,
+    tip_len: usize = 0,
+
+    fn of(self: *Look, now: *const Held) tray_mod.Look {
+        self.menu_len = menuItems(now, &self.menu).len;
+        const title: []const u8 = if (now.title_len == 0) "lull" else now.titleText();
+        self.title_len = title.len;
+        @memcpy(self.title[0..title.len], title);
+        self.tip_len = tipText(&self.tip, now, playbackText(now)).len;
+        return .{
+            .id = "lull",
+            .title = "lull",
+            .icon = if (Bus.playing(now)) &Icons.playing_set else &Icons.paused_set,
+            .tooltip_title = self.title[0..self.title_len],
+            .tooltip_text = self.tip[0..self.tip_len],
+            .menu = self.menu[0..self.menu_len],
+        };
+    }
 };
 
 const Bus = struct {
     remote: *Remote,
-    conn: Conn = .{},
+    conn: Conn,
     /// What MPRIS listeners were last told.
     shown: Held = .{},
-    /// What the tray last showed.
-    tray: Held = .{},
-    tray_name: [64]u8 = undefined,
-    tray_name_len: usize = 0,
-    menu_revision: u32 = 1,
-    tokens: [most_tokens]mod.Token = undefined,
-    token_count: usize = 0,
-    scrolled: i32 = 0,
-    pending: [16]struct { serial: u32, what: Pending, watcher: u32 } = undefined,
+    /// The tray icon and its menu, served at their own paths.
+    tray: tray_mod.Tray = undefined,
+    objects: [2]*const zdbus.Object = undefined,
+    server: zdbus.Server = undefined,
+    looks: [2]Look = .{ .{}, .{} },
+    look: u1 = 0,
+    notches: tray_mod.Notches = .{},
+    pending: [16]struct { serial: u32, what: Pending } = undefined,
     pending_count: usize = 0,
     /// lull's name was given up, as it shuts down.
     released: bool = false,
-    /// Goes up each time the tray's watcher comes or goes. An answer from an earlier one says
-    /// nothing about the watcher there is now.
-    watcher: u32 = 0,
 
     fn expect(self: *Bus, serial: ?u32, what: Pending) void {
         const s = serial orelse return;
         if (self.pending_count == self.pending.len) return;
-        self.pending[self.pending_count] = .{ .serial = s, .what = what, .watcher = self.watcher };
+        self.pending[self.pending_count] = .{ .serial = s, .what = what };
         self.pending_count += 1;
     }
 
-    fn trayName(self: *const Bus) []const u8 {
-        return self.tray_name[0..self.tray_name_len];
+    /// The tray as `now` says, in the look not on show.
+    fn nextLook(self: *Bus, now: *const Held) tray_mod.Look {
+        self.look +%= 1;
+        return self.looks[self.look].of(now);
     }
 
     fn ask(self: *Bus, a: Ask) void {
@@ -104,32 +139,39 @@ pub fn serve(remote: *Remote) void {
     const S = struct {
         var bus: Bus = undefined;
     };
-    S.bus = .{ .remote = remote };
+    // The connection's memory comes and goes with it: lull without a bus keeps none.
+    const buffers = Buffers.alloc(std.heap.c_allocator, .{}) catch {
+        remote.tray_online.store(false, .monotonic);
+        log.warn("remote.unavailable", "no media keys, tray or second launch: out of memory");
+        return;
+    };
+    defer buffers.free(std.heap.c_allocator);
+    S.bus = .{ .remote = remote, .conn = .init(buffers) };
     const bus = &S.bus;
-    bus.conn.connect() catch |err| {
+    const c = &bus.conn;
+    // zui signs in and says Hello without blocking; this thread has nothing else to do until then.
+    connectSession(c) catch |err| {
         remote.tray_online.store(false, .monotonic);
         log.warnf("remote.unavailable", "no media keys, tray or second launch: {s}", .{@errorName(err)});
         return;
     };
-    icon.draw(&Icons.playing, true);
-    icon.draw(&Icons.paused, false);
-    const c = &bus.conn;
-    _ = c.call(dbus_name, dbus_path, dbus_name, "Hello", "", .{});
+    Icons.draw();
     // 0: queue. The lock already keeps a second lull out, but a relaunch during the last one's fade
     // gets the lock just before that one lets go of the name; queued, it gets the name then.
     bus.expect(c.call(dbus_name, dbus_path, dbus_name, "RequestName", "su", .{ mod.name, @as(u32, 0) }), .mpris_name);
-    bus.tray_name_len = (std.fmt.bufPrint(&bus.tray_name, "org.kde.StatusNotifierItem-{d}-1", .{linux.getpid()}) catch unreachable).len;
-    bus.expect(c.call(dbus_name, dbus_path, dbus_name, "RequestName", "su", .{ bus.trayName(), @as(u32, 4) }), .tray_name);
-    _ = c.call(dbus_name, dbus_path, dbus_name, "AddMatch", "s", .{"type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.kde.StatusNotifierWatcher'"});
-    // Assumed online until the watcher says otherwise, as ksni did.
-    remote.tray_online.store(true, .monotonic);
-    register(bus);
     bus.shown = remote.now();
-    bus.tray = bus.shown;
+    startTray(bus);
     log.notef("remote.ready", "name={s}", .{mod.name});
     loop(bus) catch |err| log.warnf("remote.lost", "the session bus went away: {s}", .{@errorName(err)});
     remote.tray_online.store(false, .monotonic);
     c.close();
+}
+
+/// The session bus from lull's environment, signed in, within two seconds.
+fn connectSession(c: *Conn) zdbus.conn.Error!void {
+    errdefer c.close();
+    try c.connectSession(config.env);
+    try c.waitReady(2 * std.time.ns_per_s);
 }
 
 fn loop(bus: *Bus) !void {
@@ -220,24 +262,8 @@ fn announce(bus: *Bus, old: *const Held, new: *const Held, jumped: bool) void {
 }
 
 fn showTray(bus: *Bus, now: *const Held) void {
-    const c = &bus.conn;
-    const old = &bus.tray;
-    if (Bus.playing(old) != Bus.playing(now)) {
-        var w = c.signal(item_path, sni, "NewIcon", "");
-        _ = c.send(&w);
-    }
-    if (old.playback != now.playback or old.problem != now.problem or old.volume != now.volume or !old.timer.eql(now.timer) or !std.mem.eql(u8, old.titleText(), now.titleText())) {
-        var w = c.signal(item_path, sni, "NewToolTip", "");
-        _ = c.send(&w);
-    }
-    if (Bus.playing(old) != Bus.playing(now) or (old.total > 0) != (now.total > 0) or old.timer.state != now.timer.state or old.timer.paused != now.timer.paused) {
-        bus.menu_revision +%= 1;
-        var w = c.signal(menu_path, dbusmenu, "LayoutUpdated", "ui");
-        w.uint32(bus.menu_revision);
-        w.int32(0);
-        _ = c.send(&w);
-    }
-    bus.tray = now.*;
+    // zui tells the tray only what changed: the icon, the tooltip, the menu.
+    bus.tray.update(&bus.conn, bus.nextLook(now));
 }
 
 /// The one-time notice after the first close.
@@ -286,17 +312,50 @@ fn sayTimer(bus: *Bus, popup: *const mod.Popup) void {
     if (c.send(&w)) bus.expect(serial, .popup);
 }
 
-fn register(bus: *Bus) void {
-    bus.expect(bus.conn.call(watcher_name, "/StatusNotifierWatcher", watcher_name, "RegisterStatusNotifierItem", "s", .{bus.trayName()}), .register);
+/// The tray item: its name, the watcher, and registering. Assumed online until the watcher says
+/// otherwise, as ksni did.
+fn startTray(bus: *Bus) void {
+    bus.tray.init(bus.nextLook(&bus.shown), 1);
+    bus.objects = bus.tray.objects();
+    bus.server = .{ .objects = &bus.objects };
+    if (!bus.tray.start(&bus.conn)) log.warn("tray.offline", "the tray's calls didn't fit");
+    bus.remote.tray_online.store(true, .monotonic);
+}
+
+/// What the tray says: clicks, scrolls and menu choices, and the watcher coming and going.
+fn trayEvents(bus: *Bus) void {
+    while (bus.tray.nextEvent()) |e| switch (e) {
+        .activate => |click| bus.ask(.{ .show_or_hide = click.token }),
+        .secondary_activate => bus.ask(.toggle),
+        // Touchpads send many small deltas, wheels send whole notches.
+        .scroll => |s| if (s.orientation == .vertical) {
+            const notches = bus.notches.add(s.delta);
+            if (notches != 0) bus.ask(.{ .volume_by = @as(i16, @intCast(notches)) * volume_step });
+        },
+        .menu => |item| menuClicked(bus, &bus.shown, item.id, item.token),
+        .registered => |shown| {
+            bus.remote.tray_online.store(shown, .monotonic);
+            if (shown) log.note("tray.started", "online=true") else log.warn("tray.offline", "no tray to register with");
+        },
+        .watcher => |here| {
+            bus.remote.tray_online.store(here, .monotonic);
+            if (here) log.note("tray.online", "") else log.warn("tray.offline", "the tray went away. Waiting for it");
+        },
+    };
 }
 
 // ---- what comes in ----
 
 fn handle(bus: *Bus, m: *const wire.Message) void {
+    defer trayEvents(bus);
+    // The tray calling the item or its menu, and the tray's own answers and watcher.
+    if (m.kind == .call and (std.mem.eql(u8, m.path, tray_mod.item_path) or std.mem.eql(u8, m.path, tray_mod.menu_path))) {
+        _ = bus.server.handle(&bus.conn, m);
+        return;
+    }
+    if (bus.tray.handle(&bus.conn, m)) return;
     switch (m.kind) {
         .reply, .failure => answered(bus, m),
-        // Only the bus itself says who owns a name: anyone can send a signal that looks like it.
-        .signal => if (m.is(dbus_name, "NameOwnerChanged") and std.mem.eql(u8, m.sender, dbus_name)) ownerChanged(bus, m),
         .call => call(bus, m) catch |err| switch (err) {
             error.BadMessage, error.TooBig => bus.conn.fail(m, err_invalid_args, "arguments of the wrong type"),
         },
@@ -309,48 +368,21 @@ fn answered(bus: *Bus, m: *const wire.Message) void {
         if (p.serial == m.reply_serial) break i;
     } else return;
     const what = bus.pending[index].what;
-    const watcher = bus.pending[index].watcher;
     // Only the bus answers for itself. Calls to others may be answered by them, or failed by the bus.
-    if ((what == .mpris_name or what == .tray_name) and !std.mem.eql(u8, m.sender, dbus_name)) return;
+    if (what == .mpris_name and !std.mem.eql(u8, m.sender, dbus_name)) return;
     bus.pending[index] = bus.pending[bus.pending_count - 1];
     bus.pending_count -= 1;
     const failed = m.kind == .failure;
-    if (what == .register and watcher != bus.watcher) return;
     switch (what) {
-        .mpris_name, .tray_name => {
+        .mpris_name => {
             var r = m.body();
             const result = if (failed) 0 else r.uint32() catch 0;
             // 1 owner, 2 queued (it comes when the last lull lets go), 4 already ours.
-            if (result != 1 and result != 2 and result != 4) log.warnf("remote.name_taken", "{s}: {s}", .{ if (what == .mpris_name) mod.name else bus.trayName(), if (failed) m.error_name else "owned by another" });
-        },
-        .register => if (failed) {
-            bus.remote.tray_online.store(false, .monotonic);
-            log.warnf("tray.offline", "no tray to register with: {s}", .{m.error_name});
-        } else {
-            log.note("tray.started", "online=true");
+            if (result != 1 and result != 2 and result != 4) log.warnf("remote.name_taken", "{s}: {s}", .{ mod.name, if (failed) m.error_name else "owned by another" });
         },
         .notify => if (failed) log.warnf("tray.notice_failed", "{s}", .{m.error_name}),
         .popup => {},
     }
-}
-
-fn ownerChanged(bus: *Bus, m: *const wire.Message) void {
-    var r = m.body();
-    const name = r.string() catch return;
-    const old = r.string() catch return;
-    const new = r.string() catch return;
-    if (!std.mem.eql(u8, name, watcher_name)) return;
-    bus.watcher +%= 1;
-    if (new.len == 0) {
-        bus.remote.tray_online.store(false, .monotonic);
-        log.warn("tray.offline", "the tray went away. Waiting for it");
-        return;
-    }
-    if (old.len == 0) {
-        bus.remote.tray_online.store(true, .monotonic);
-        log.note("tray.online", "");
-    }
-    register(bus);
 }
 
 fn call(bus: *Bus, m: *const wire.Message) wire.Error!void {
@@ -359,7 +391,7 @@ fn call(bus: *Bus, m: *const wire.Message) wire.Error!void {
         if (std.mem.eql(u8, m.member, "Ping")) return c.replyEmpty(m);
         if (std.mem.eql(u8, m.member, "GetMachineId")) {
             var buf: [64]u8 = undefined;
-            const id = @import("../private_file.zig").read("/etc/machine-id", &buf) catch "";
+            const id = @import("zui").os.private_file.read("/etc/machine-id", &buf) catch "";
             var w = c.reply(m, "s");
             w.string(std.mem.trim(u8, id, " \n"));
             _ = c.send(&w);
@@ -373,22 +405,13 @@ fn call(bus: *Bus, m: *const wire.Message) wire.Error!void {
         _ = c.send(&w);
         return;
     }
-    const at_mpris = std.mem.eql(u8, m.path, mod.object);
-    const at_item = std.mem.eql(u8, m.path, item_path);
-    const at_menu = std.mem.eql(u8, m.path, menu_path);
-    if (!at_mpris and !at_item and !at_menu) return c.fail(m, err_unknown_object, "no such object");
+    if (!std.mem.eql(u8, m.path, mod.object)) return c.fail(m, err_unknown_object, "no such object");
     if (std.mem.eql(u8, m.interface, properties)) return propertiesCall(bus, m);
-    if (at_mpris and std.mem.eql(u8, m.interface, mpris_root)) return rootCall(bus, m);
-    if (at_mpris and std.mem.eql(u8, m.interface, mpris_player)) return playerCall(bus, m);
-    if (at_mpris and std.mem.eql(u8, m.interface, control)) return controlCall(bus, m);
-    if (at_item and std.mem.eql(u8, m.interface, sni)) return itemCall(bus, m);
-    if (at_menu and std.mem.eql(u8, m.interface, dbusmenu)) return menuCall(bus, m);
+    if (std.mem.eql(u8, m.interface, mpris_root)) return rootCall(bus, m);
+    if (std.mem.eql(u8, m.interface, mpris_player)) return playerCall(bus, m);
+    if (std.mem.eql(u8, m.interface, control)) return controlCall(bus, m);
     // No interface named: find the method by name, as the spec allows.
-    if (m.interface.len == 0) {
-        if (at_mpris) return playerCall(bus, m);
-        if (at_item) return itemCall(bus, m);
-        if (at_menu) return menuCall(bus, m);
-    }
+    if (m.interface.len == 0) return playerCall(bus, m);
     c.fail(m, err_unknown_method, "no such method");
 }
 
@@ -622,13 +645,12 @@ pub const TimerAsk = struct {
 
 /// Asks the running lull to take this launch over. Blocks for at most two seconds.
 pub fn handOver(token: ?[]const u8, play: bool, at: ?u64, file: ?[]const u8, timer: TimerAsk) Handoff {
-    const S = struct {
-        var conn: Conn = .{};
-    };
-    const c = &S.conn;
-    c.connect() catch return .not_ready;
+    const buffers = Buffers.alloc(std.heap.c_allocator, .{}) catch return .not_ready;
+    defer buffers.free(std.heap.c_allocator);
+    var conn: Conn = .init(buffers);
+    const c = &conn;
+    connectSession(c) catch return .not_ready;
     defer c.close();
-    _ = c.call(dbus_name, dbus_path, dbus_name, "Hello", "", .{});
     var w = c.writer();
     const serial = c.nextSerial();
     const with_timer = timer.open or timer.focus != null;
@@ -661,125 +683,14 @@ pub fn handOver(token: ?[]const u8, play: bool, at: ?u64, file: ?[]const u8, tim
 
 // ---- the tray ----
 
-fn itemCall(bus: *Bus, m: *const wire.Message) wire.Error!void {
-    const c = &bus.conn;
-    const member = m.member;
-    if (std.mem.eql(u8, member, "Activate")) {
-        try signatureIs(m, "ii");
-        bus.ask(.{ .show_or_hide = takeToken(bus) });
-    } else if (std.mem.eql(u8, member, "SecondaryActivate")) {
-        try signatureIs(m, "ii");
-        bus.ask(.toggle);
-    } else if (std.mem.eql(u8, member, "Scroll")) {
-        try signatureIs(m, "is");
-        var r = m.body();
-        const delta = try r.int32();
-        const orientation = try r.string();
-        if (!std.ascii.eqlIgnoreCase(orientation, "vertical")) return c.replyEmpty(m);
-        // Touchpads send many small deltas, wheels send whole notches.
-        bus.scrolled = std.math.clamp(bus.scrolled +| std.math.clamp(delta, -4 * notch, 4 * notch), -8 * notch, 8 * notch);
-        const notches = @divTrunc(bus.scrolled, notch);
-        if (notches != 0) {
-            bus.scrolled -= notches * notch;
-            bus.ask(.{ .volume_by = @as(i16, @intCast(notches)) * volume_step });
-        }
-    } else if (std.mem.eql(u8, member, "ProvideXdgActivationToken")) {
-        try signatureIs(m, "s");
-        var r = m.body();
-        const token = mod.Token.from(try r.string());
-        // Any program can call this, as often as it likes: only the last few are kept.
-        if (token.len > 0) {
-            if (bus.token_count == most_tokens) {
-                std.mem.copyForwards(mod.Token, bus.tokens[0 .. most_tokens - 1], bus.tokens[1..]);
-                bus.token_count -= 1;
-            }
-            bus.tokens[bus.token_count] = token;
-            bus.token_count += 1;
-        }
-    } else if (std.mem.eql(u8, member, "ContextMenu")) {
-        return c.fail(m, err_unknown_method, "use the menu");
-    } else return c.fail(m, err_unknown_method, "no such method");
-    c.replyEmpty(m);
-}
-
-/// The token sent for this click: the tray sends it just before it reports the click.
-fn takeToken(bus: *Bus) mod.Token {
-    if (bus.token_count == 0) return .{};
-    bus.token_count -= 1;
-    const token = bus.tokens[bus.token_count];
-    bus.token_count = 0;
-    return token;
-}
-
-const item_names = [_][]const u8{ "Category", "Id", "Title", "Status", "WindowId", "IconThemePath", "Menu", "ItemIsMenu", "IconName", "IconPixmap", "OverlayIconName", "OverlayIconPixmap", "AttentionIconName", "AttentionIconPixmap", "AttentionMovieName", "ToolTip" };
-
-fn pixmaps(w: *wire.Writer, playing: ?bool) void {
-    const a = w.beginArray(8);
-    if (playing) |p| {
-        const set = if (p) &Icons.playing else &Icons.paused;
-        for (icon.sizes, 0..) |size, which| {
-            w.beginStruct();
-            w.int32(@intCast(size));
-            w.int32(@intCast(size));
-            const bytes = w.beginArray(1);
-            const data = set.of(which);
-            if (w.len + data.len <= w.buf.len) {
-                @memcpy(w.buf[w.len..][0..data.len], data);
-                w.len += data.len;
-            } else w.overflow = true;
-            w.endArray(bytes);
-        }
-    }
-    w.endArray(a);
-}
-
-fn itemProperty(w: *wire.Writer, now: *const Held, name: []const u8) bool {
-    const eq = std.mem.eql;
-    if (eq(u8, name, "Category")) {
-        w.variant("s");
-        w.string("ApplicationStatus");
-    } else if (eq(u8, name, "Id") or eq(u8, name, "Title")) {
-        w.variant("s");
-        w.string("lull");
-    } else if (eq(u8, name, "Status")) {
-        w.variant("s");
-        w.string("Active");
-    } else if (eq(u8, name, "WindowId")) {
-        w.variant("i");
-        w.int32(0);
-    } else if (eq(u8, name, "IconThemePath") or eq(u8, name, "IconName") or eq(u8, name, "OverlayIconName") or eq(u8, name, "AttentionIconName") or eq(u8, name, "AttentionMovieName")) {
-        w.variant("s");
-        w.string("");
-    } else if (eq(u8, name, "Menu")) {
-        w.variant("o");
-        w.path(menu_path);
-    } else if (eq(u8, name, "ItemIsMenu")) {
-        w.variant("b");
-        w.boolean(false);
-    } else if (eq(u8, name, "IconPixmap")) {
-        w.variant("a(iiay)");
-        pixmaps(w, Bus.playing(now));
-    } else if (eq(u8, name, "OverlayIconPixmap") or eq(u8, name, "AttentionIconPixmap")) {
-        w.variant("a(iiay)");
-        pixmaps(w, null);
-    } else if (eq(u8, name, "ToolTip")) {
-        w.variant("(sa(iiay)ss)");
-        w.beginStruct();
-        w.string("");
-        pixmaps(w, null);
-        // Plasma reads tooltips as markup, and file names are not markup.
-        var title_buf: [256 * 5]u8 = undefined;
-        w.string(escaped(if (now.title_len == 0) "lull" else now.titleText(), &title_buf));
-        const state = switch (now.playback) {
-            .waiting => if (now.problem == .no_device) "Waiting for a sound device" else "Waiting for the speakers",
-            .playing => "Playing",
-            .paused => "Paused",
-            .empty => "No sound",
-        };
-        var description: [128]u8 = undefined;
-        w.string(tipText(&description, now, state));
-    } else return false;
-    return true;
+/// What the tooltip says the sound is doing.
+fn playbackText(now: *const Held) []const u8 {
+    return switch (now.playback) {
+        .waiting => if (now.problem == .no_device) "Waiting for a sound device" else "Waiting for the speakers",
+        .playing => "Playing",
+        .paused => "Paused",
+        .empty => "No sound",
+    };
 }
 
 /// The tooltip's second line: the sound, then the timer if one runs. Its seconds are left out, so
@@ -795,233 +706,33 @@ fn tipText(buf: []u8, now: *const Held, state: []const u8) []const u8 {
     return std.fmt.bufPrint(buf, "{s}, volume {d}%{s}, {d} min", .{ state, now.volume, timer, t.minutes }) catch "";
 }
 
-fn escaped(text: []const u8, buf: []u8) []const u8 {
-    var len: usize = 0;
-    for (text) |ch| {
-        const piece: []const u8 = switch (ch) {
-            '&' => "&amp;",
-            '<' => "&lt;",
-            '>' => "&gt;",
-            else => &.{ch},
-        };
-        if (len + piece.len > buf.len) break;
-        @memcpy(buf[len..][0..piece.len], piece);
-        len += piece.len;
-    }
-    return buf[0..len];
-}
-
 // ---- the tray's menu ----
 
-const Item = struct { id: i32, label: []const u8 = "", separator: bool = false };
-
-/// The highest item id there is.
-const last_id = 6;
-
-/// The menu's items as they are now. The timer's two show only while it runs.
-const Items = struct {
-    list: [6]Item = undefined,
-    len: usize = 0,
-
-    fn add(self: *Items, item: Item) void {
-        self.list[self.len] = item;
-        self.len += 1;
-    }
-
-    fn slice(self: *const Items) []const Item {
-        return self.list[0..self.len];
-    }
-
-    fn find(self: *const Items, id: i32) ?Item {
-        for (self.slice()) |item| if (item.id == id) return item;
-        return null;
-    }
-};
-
-fn menuItems(now: *const Held) Items {
-    var items: Items = .{};
-    items.add(.{ .id = 1, .label = if (Bus.playing(now)) "Pause" else "Play" });
-    if (now.timer.state != .off) {
-        items.add(.{ .id = 5, .label = if (now.timer.paused) "Resume timer" else "Pause timer" });
-        items.add(.{ .id = 6, .label = "Stop timer" });
-    }
-    items.add(.{ .id = 2, .label = "Open lull" });
-    items.add(.{ .id = 3, .separator = true });
-    items.add(.{ .id = 4, .label = "Quit" });
-    return items;
-}
-
-fn wanted(names: []const []const u8, name: []const u8) bool {
-    if (names.len == 0) return true;
-    for (names) |n| if (std.mem.eql(u8, n, name)) return true;
-    return false;
-}
-
-fn itemProperties(w: *wire.Writer, now: *const Held, id: i32, names: []const []const u8) void {
-    const a = w.beginArray(8);
-    if (id == 0) {
-        if (wanted(names, "children-display")) w.entry("children-display", "s", "submenu");
-    } else for (menuItems(now).slice()) |item| if (item.id == id) {
-        if (item.separator) {
-            if (wanted(names, "type")) w.entry("type", "s", "separator");
-        } else {
-            if (wanted(names, "label")) w.entry("label", "s", item.label);
-            if (wanted(names, "enabled")) w.entry("enabled", "b", item.id != 1 or now.total > 0);
-        }
-        if (wanted(names, "visible")) w.entry("visible", "b", true);
-    };
-    w.endArray(a);
-}
-
-fn layout(w: *wire.Writer, now: *const Held, id: i32, depth: i32, names: []const []const u8) void {
-    w.beginStruct();
-    w.int32(id);
-    itemProperties(w, now, id, names);
-    const children = w.beginArray(1);
-    if (id == 0 and depth != 0) for (menuItems(now).slice()) |item| {
-        w.variant("(ia{sv}av)");
-        layout(w, now, item.id, 0, names);
-    };
-    w.endArray(children);
-}
-
-fn readNames(r: *wire.Reader, out: *[16][]const u8) wire.Error![]const []const u8 {
-    const end = try r.arrayEnd(4);
+/// The menu's items as they are now, into `out`. The timer's two show only while it runs; Play
+/// is greyed out with nothing to play.
+fn menuItems(now: *const Held, out: *[6]tray_mod.MenuItem) []const tray_mod.MenuItem {
     var n: usize = 0;
-    while (r.pos < end) {
-        const name = try r.string();
-        if (n < out.len) {
-            out[n] = name;
-            n += 1;
+    const add = struct {
+        fn add(list: *[6]tray_mod.MenuItem, len: *usize, item: tray_mod.MenuItem) void {
+            list[len.*] = item;
+            len.* += 1;
         }
+    }.add;
+    add(out, &n, .{ .id = 1, .label = if (Bus.playing(now)) "Pause" else "Play", .enabled = now.total > 0 });
+    if (now.timer.state != .off) {
+        add(out, &n, .{ .id = 5, .label = if (now.timer.paused) "Resume timer" else "Pause timer" });
+        add(out, &n, .{ .id = 6, .label = "Stop timer" });
     }
+    add(out, &n, .{ .id = 2, .label = "Open lull" });
+    add(out, &n, .{ .id = 3, .kind = .separator });
+    add(out, &n, .{ .id = 4, .label = "Quit" });
     return out[0..n];
 }
 
-fn menuCall(bus: *Bus, m: *const wire.Message) wire.Error!void {
-    const c = &bus.conn;
-    const now = bus.remote.now();
-    const member = m.member;
-    var r = m.body();
-    var names_buf: [16][]const u8 = undefined;
-    if (std.mem.eql(u8, member, "GetLayout")) {
-        try signatureIs(m, "iias");
-        const parent = try r.int32();
-        const depth = try r.int32();
-        const names = try readNames(&r, &names_buf);
-        if (parent != 0 and menuItems(&now).find(parent) == null) return c.fail(m, err_invalid_args, "parentId not found");
-        var w = c.reply(m, "u(ia{sv}av)");
-        w.uint32(bus.menu_revision);
-        layout(&w, &now, parent, depth, names);
-        _ = c.send(&w);
-    } else if (std.mem.eql(u8, member, "GetGroupProperties")) {
-        try signatureIs(m, "aias");
-        var ids: [8]i32 = undefined;
-        var count: usize = 0;
-        const end = try r.arrayEnd(4);
-        const asked_for_all = r.pos == end;
-        while (r.pos < end) {
-            const id = try r.int32();
-            if (count < ids.len and id >= 0 and id <= last_id) {
-                ids[count] = id;
-                count += 1;
-            }
-        }
-        const names = try readNames(&r, &names_buf);
-        if (asked_for_all) {
-            ids[0] = 0;
-            count = 1;
-            for (menuItems(&now).slice()) |item| {
-                ids[count] = item.id;
-                count += 1;
-            }
-        }
-        var w = c.reply(m, "a(ia{sv})");
-        const a = w.beginArray(8);
-        for (ids[0..count]) |id| {
-            w.beginStruct();
-            w.int32(id);
-            itemProperties(&w, &now, id, names);
-        }
-        w.endArray(a);
-        _ = c.send(&w);
-    } else if (std.mem.eql(u8, member, "GetProperty")) {
-        try signatureIs(m, "is");
-        const id = try r.int32();
-        const name = try r.string();
-        const item = menuItems(&now).find(id) orelse return c.fail(m, err_invalid_args, "id not found");
-        var w = c.reply(m, "v");
-        if (std.mem.eql(u8, name, "label") and !item.separator) {
-            w.variant("s");
-            w.string(item.label);
-        } else if (std.mem.eql(u8, name, "enabled") and !item.separator) {
-            w.variant("b");
-            w.boolean(item.id != 1 or now.total > 0);
-        } else if (std.mem.eql(u8, name, "type") and item.separator) {
-            w.variant("s");
-            w.string("separator");
-        } else if (std.mem.eql(u8, name, "visible")) {
-            w.variant("b");
-            w.boolean(true);
-        } else return c.fail(m, err_invalid_args, "property not found");
-        _ = c.send(&w);
-    } else if (std.mem.eql(u8, member, "Event")) {
-        try signatureIs(m, "isvu");
-        const id = try r.int32();
-        const event = try r.string();
-        if (id < 0 or id > last_id) return c.fail(m, err_invalid_args, "id not found");
-        if (std.mem.eql(u8, event, "clicked")) menuClicked(bus, &now, id);
-        c.replyEmpty(m);
-    } else if (std.mem.eql(u8, member, "EventGroup")) {
-        try signatureIs(m, "a(isvu)");
-        const end = try r.arrayEnd(8);
-        var w_missing: [8]i32 = undefined;
-        var missing: usize = 0;
-        var total: usize = 0;
-        while (r.pos < end) {
-            try r.alignTo(8);
-            const id = try r.int32();
-            const event = try r.string();
-            const sig = try r.variant();
-            try r.skip(sig);
-            _ = try r.uint32();
-            total += 1;
-            if (id < 0 or id > last_id) {
-                if (missing < w_missing.len) {
-                    w_missing[missing] = id;
-                    missing += 1;
-                }
-                continue;
-            }
-            if (std.mem.eql(u8, event, "clicked")) menuClicked(bus, &now, id);
-        }
-        if (total == 0 or missing == total) return c.fail(m, err_invalid_args, "none of the ids can be found");
-        var w = c.reply(m, "ai");
-        const a = w.beginArray(4);
-        for (w_missing[0..missing]) |id| w.int32(id);
-        w.endArray(a);
-        _ = c.send(&w);
-    } else if (std.mem.eql(u8, member, "AboutToShow")) {
-        try signatureIs(m, "i");
-        const id = try r.int32();
-        if (id < 0 or id > last_id) return c.fail(m, err_invalid_args, "id not found");
-        var w = c.reply(m, "b");
-        w.boolean(false);
-        _ = c.send(&w);
-    } else if (std.mem.eql(u8, member, "AboutToShowGroup")) {
-        var w = c.reply(m, "aiai");
-        const a = w.beginArray(4);
-        w.endArray(a);
-        const b = w.beginArray(4);
-        w.endArray(b);
-        _ = c.send(&w);
-    } else return c.fail(m, err_unknown_method, "no such method");
-}
-
-fn menuClicked(bus: *Bus, now: *const Held, id: i32) void {
+fn menuClicked(bus: *Bus, now: *const Held, id: i32, token: mod.Token) void {
     switch (id) {
         1 => if (now.total > 0) bus.ask(.toggle),
-        2 => bus.ask(.{ .show = takeToken(bus) }),
+        2 => bus.ask(.{ .show = token }),
         4 => bus.ask(.quit),
         5 => switch (now.timer.state) {
             .off => {},
@@ -1032,39 +743,15 @@ fn menuClicked(bus: *Bus, now: *const Held, id: i32) void {
     }
 }
 
-const menu_names = [_][]const u8{ "Version", "TextDirection", "Status", "IconThemePath" };
-
-fn menuProperty(w: *wire.Writer, name: []const u8) bool {
-    const eq = std.mem.eql;
-    if (eq(u8, name, "Version")) {
-        w.variant("u");
-        w.uint32(3);
-    } else if (eq(u8, name, "TextDirection")) {
-        w.variant("s");
-        w.string("ltr");
-    } else if (eq(u8, name, "Status")) {
-        w.variant("s");
-        w.string("normal");
-    } else if (eq(u8, name, "IconThemePath")) {
-        w.variant("as");
-        w.value("as", &[_][]const u8{});
-    } else return false;
-    return true;
-}
-
 // ---- properties ----
 
-const Interface = enum { root, player, control, item, menu };
+const Interface = enum { root, player, control };
 
 fn interfaceOf(path: []const u8, name: []const u8) ?Interface {
     if (std.mem.eql(u8, path, mod.object)) {
         if (std.mem.eql(u8, name, mpris_root)) return .root;
         if (std.mem.eql(u8, name, mpris_player)) return .player;
         if (std.mem.eql(u8, name, control)) return .control;
-    } else if (std.mem.eql(u8, path, item_path)) {
-        if (std.mem.eql(u8, name, sni)) return .item;
-    } else if (std.mem.eql(u8, path, menu_path)) {
-        if (std.mem.eql(u8, name, dbusmenu)) return .menu;
     }
     return null;
 }
@@ -1074,8 +761,6 @@ fn property(w: *wire.Writer, which: Interface, now: *const Held, name: []const u
         .root => rootProperty(w, name),
         .player => playerProperty(w, now, name),
         .control => false,
-        .item => itemProperty(w, now, name),
-        .menu => menuProperty(w, name),
     };
 }
 
@@ -1097,8 +782,6 @@ fn propertiesCall(bus: *Bus, m: *const wire.Message) wire.Error!void {
             .root => &root_names,
             .player => &player_names,
             .control => &.{},
-            .item => &item_names,
-            .menu => &menu_names,
         };
         var w = c.reply(m, "a{sv}");
         const a = w.beginArray(8);
@@ -1148,14 +831,6 @@ fn introspection(path: []const u8) ?[]const u8 {
         \\<interface name="local.lull.Control1"><method name="Show"><arg name="token" type="s" direction="in"/><arg name="play" type="b" direction="in"/><arg name="at" type="x" direction="in"/><arg name="file" type="s" direction="in"/></method><method name="ShowTimer"><arg name="token" type="s" direction="in"/><arg name="play" type="b" direction="in"/><arg name="at" type="x" direction="in"/><arg name="file" type="s" direction="in"/><arg name="timer" type="b" direction="in"/><arg name="focus" type="s" direction="in"/></method></interface>
         \\</node>
     ;
-    if (std.mem.eql(u8, path, item_path)) return head ++ common ++
-        \\<interface name="org.kde.StatusNotifierItem"><method name="ContextMenu"><arg type="i" direction="in"/><arg type="i" direction="in"/></method><method name="Activate"><arg type="i" direction="in"/><arg type="i" direction="in"/></method><method name="SecondaryActivate"><arg type="i" direction="in"/><arg type="i" direction="in"/></method><method name="Scroll"><arg type="i" direction="in"/><arg type="s" direction="in"/></method><method name="ProvideXdgActivationToken"><arg type="s" direction="in"/></method><signal name="NewTitle"/><signal name="NewIcon"/><signal name="NewAttentionIcon"/><signal name="NewOverlayIcon"/><signal name="NewToolTip"/><signal name="NewStatus"><arg type="s"/></signal><property name="Category" type="s" access="read"/><property name="Id" type="s" access="read"/><property name="Title" type="s" access="read"/><property name="Status" type="s" access="read"/><property name="WindowId" type="i" access="read"/><property name="IconThemePath" type="s" access="read"/><property name="Menu" type="o" access="read"/><property name="ItemIsMenu" type="b" access="read"/><property name="IconName" type="s" access="read"/><property name="IconPixmap" type="a(iiay)" access="read"/><property name="OverlayIconName" type="s" access="read"/><property name="OverlayIconPixmap" type="a(iiay)" access="read"/><property name="AttentionIconName" type="s" access="read"/><property name="AttentionIconPixmap" type="a(iiay)" access="read"/><property name="AttentionMovieName" type="s" access="read"/><property name="ToolTip" type="(sa(iiay)ss)" access="read"/></interface>
-        \\</node>
-    ;
-    if (std.mem.eql(u8, path, menu_path)) return head ++ common ++
-        \\<interface name="com.canonical.dbusmenu"><method name="GetLayout"><arg type="i" direction="in"/><arg type="i" direction="in"/><arg type="as" direction="in"/><arg type="u" direction="out"/><arg type="(ia{sv}av)" direction="out"/></method><method name="GetGroupProperties"><arg type="ai" direction="in"/><arg type="as" direction="in"/><arg type="a(ia{sv})" direction="out"/></method><method name="GetProperty"><arg type="i" direction="in"/><arg type="s" direction="in"/><arg type="v" direction="out"/></method><method name="Event"><arg type="i" direction="in"/><arg type="s" direction="in"/><arg type="v" direction="in"/><arg type="u" direction="in"/></method><method name="EventGroup"><arg type="a(isvu)" direction="in"/><arg type="ai" direction="out"/></method><method name="AboutToShow"><arg type="i" direction="in"/><arg type="b" direction="out"/></method><method name="AboutToShowGroup"><arg type="ai" direction="in"/><arg type="ai" direction="out"/><arg type="ai" direction="out"/></method><signal name="ItemsPropertiesUpdated"><arg type="a(ia{sv})"/><arg type="a(ias)"/></signal><signal name="LayoutUpdated"><arg type="u"/><arg type="i"/></signal><signal name="ItemActivationRequested"><arg type="i"/><arg type="u"/></signal><property name="Version" type="u" access="read"/><property name="TextDirection" type="s" access="read"/><property name="Status" type="s" access="read"/><property name="IconThemePath" type="as" access="read"/></interface>
-        \\</node>
-    ;
     return null;
 }
 
@@ -1176,33 +851,20 @@ test "file URIs decode and others are refused" {
     }
 }
 
-test "the menu's layout and the tray's properties fit and parse" {
-    var buf: [192 * 1024]u8 = undefined;
-    icon.draw(&Icons.playing, true);
-    icon.draw(&Icons.paused, false);
+test "the tray's look fits what zui serves" {
+    Icons.draw();
+    var look: Look = .{};
     const now: Held = .{ .playback = .playing, .total = 1000, .volume = 45 };
-    var w: wire.Writer = .{ .buf = &buf };
-    layout(&w, &now, 0, -1, &.{});
-    var r: wire.Reader = .{ .data = buf[0..w.len], .pos = 0 };
-    try r.skip("(ia{sv}av)");
-    try testing.expectEqual(w.len, r.pos);
-    w = .{ .buf = &buf };
-    const a = w.beginArray(8);
-    for (item_names) |name| {
-        w.beginStruct();
-        w.string(name);
-        try testing.expect(itemProperty(&w, &now, name));
-    }
-    w.endArray(a);
-    try testing.expect(!w.overflow);
-    r = .{ .data = buf[0..w.len], .pos = 0 };
-    try r.skip("a{sv}");
-    try testing.expectEqual(w.len, r.pos);
+    const shown = look.of(&now);
+    try testing.expectEqual(icon.sizes.len, shown.icon.len);
+    for (shown.icon) |p| try testing.expectEqual(@as(usize, p.width) * p.height * 4, p.argb.len);
+    try testing.expectEqualStrings("lull", shown.tooltip_title);
+    try testing.expectEqualStrings("Playing, volume 45%", shown.tooltip_text);
 }
 
 // ---- fuzzing: anything any program on the session bus can send ----
 
-const fuzz = @import("../fuzz.zig");
+const fuzz = @import("zui").os.fuzz;
 
 const fuzz_words = [_][]const u8{
     "",                                           "org.mpris.MediaPlayer2",  "org.mpris.MediaPlayer2.Player",   "org.kde.StatusNotifierItem",
@@ -1328,16 +990,17 @@ test "fuzz: nothing a bus peer sends can crash the bus thread" {
     const S = struct {
         var bus: Bus = undefined;
     };
-    S.bus = .{ .remote = &remote };
+    const buffers = try Buffers.alloc(std.heap.c_allocator, .{});
+    defer buffers.free(std.heap.c_allocator);
+    S.bus = .{ .remote = &remote, .conn = .init(buffers) };
     const bus = &S.bus;
-    bus.conn.out = try std.heap.c_allocator.alloc(u8, 512 * 1024);
-    bus.conn.scratch = try std.heap.c_allocator.alloc(u8, 192 * 1024);
+    // Signed in already: the fuzz is about what comes after.
     bus.conn.fd = pair[0];
+    bus.conn.state = .ready;
     defer bus.conn.close();
-    bus.tray_name_len = (std.fmt.bufPrint(&bus.tray_name, "org.kde.StatusNotifierItem-1-1", .{}) catch unreachable).len;
-    icon.draw(&Icons.playing, true);
-    icon.draw(&Icons.paused, false);
-    register(bus);
+    Icons.draw();
+    bus.shown = remote.now();
+    startTray(bus);
     bus.expect(7, .mpris_name);
     bus.expect(8, .notify);
 
@@ -1401,8 +1064,9 @@ test "the tray menu grows the timer's items only while it runs" {
     var now: Held = .{ .playback = .playing, .total = 1000 };
     const labels = struct {
         fn of(h: *const Held, out: *[6][]const u8) [][]const u8 {
-            const items = menuItems(h);
-            for (items.slice(), 0..) |item, i| out[i] = if (item.separator) "-" else item.label;
+            var list: [6]tray_mod.MenuItem = undefined;
+            const items = menuItems(h, &list);
+            for (items, 0..) |item, i| out[i] = if (item.kind == .separator) "-" else item.label;
             return out[0..items.len];
         }
     }.of;
@@ -1416,25 +1080,4 @@ test "the tray menu grows the timer's items only while it runs" {
     try testing.expectEqualStrings("Playing, volume 0%. Focus timer paused, 25 min", tipText(&tip, &now, "Playing"));
     now.timer = .{};
     try testing.expectEqualStrings("Playing, volume 0%", tipText(&tip, &now, "Playing"));
-}
-
-test "a late failure from the tray watcher that went away leaves the new one's tray online" {
-    var remote: Remote = .{ .wake_fd = -1, .nudge_fd = -1, .music = .{} };
-    remote.tray_online.store(true, .monotonic);
-    var bus: Bus = .{ .remote = &remote };
-    bus.expect(5, .register);
-    // A new watcher came, and lull registered with it again.
-    bus.watcher += 1;
-    bus.expect(6, .register);
-    var buf: [256]u8 align(8) = undefined;
-    var w: wire.Writer = .{ .buf = &buf };
-    wire.begin(&w, .failure, wire.no_reply, 1, .{ .reply_serial = 5, .error_name = "org.freedesktop.DBus.Error.NoReply", .signature = "s" });
-    w.string("the old one never answered");
-    wire.finish(&w);
-    const m = try wire.parse(buf[0..w.len]);
-    answered(&bus, &m);
-    try std.testing.expect(remote.tray_online.load(.monotonic));
-    // The answer for the watcher there is now still counts.
-    try std.testing.expectEqual(@as(usize, 1), bus.pending_count);
-    try std.testing.expectEqual(@as(u32, 6), bus.pending[0].serial);
 }

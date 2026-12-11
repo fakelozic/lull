@@ -3,10 +3,11 @@
 //! never hold up the sound process.
 
 const std = @import("std");
-const sys = @import("sys.zig");
-const log = @import("log.zig");
+const sys = @import("zui").os.sys;
+const log = @import("zui").os.log;
 const link = @import("link.zig");
-const spawn = @import("spawn.zig");
+const spawn = @import("zui").os.spawn;
+const config = @import("config.zig");
 const linux = std.os.linux;
 
 /// Bytes that may wait for a slow window: a full list and two seconds of levels.
@@ -128,12 +129,14 @@ pub const Window = struct {
         errdefer std.heap.c_allocator.destroy(window);
         var program: sys.Path = .{};
         const path = thisProgram(&program);
+        const set: []const spawn.Var = if (token) |t| &.{.{ .name = "XDG_ACTIVATION_TOKEN", .value = t }} else &.{};
         const pid = try spawn.spawn(path, &.{ "lull", "--window", run_arg, asked }, .{
+            .environ = config.env,
             .stdin = pair[1],
             .stderr = pipe[1],
             // A token works once, so never pass on the one lull itself was started with.
             .remove = &.{ "XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID" },
-            .set = if (token) |t| .{ .name = "XDG_ACTIVATION_TOKEN", .value = t } else null,
+            .set = set,
             // Ctrl+C in a terminal goes to lull, which fades out and then closes the window.
             .own_group = true,
         });

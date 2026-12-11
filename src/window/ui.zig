@@ -1474,7 +1474,11 @@ test "a second of the timer redraws the pill, not the window" {
     ui.receive(.{ .timer_state = .{ .on = next } });
     try testing.expect(ui.dirty);
     var pixels: [360 * 540]u32 = undefined;
-    const c: Canvas = .{ .pixels = &pixels, .width = 360, .height = 540, .scale = 1, .clip = .{ .x1 = 360, .y1 = 540 } };
+    const fonts: Fonts = .{};
+    var painter: canvas_mod.TestPainter = undefined;
+    try painter.init(&fonts);
+    defer painter.deinit();
+    const c: Canvas = .init(&pixels, 360, 540, .one, &painter.renderer);
     const area = ui.timerArea(&c);
     try testing.expect(area.x0 >= 230 and area.y1 <= 60);
 }
@@ -1494,12 +1498,15 @@ test "tab walks the drawer's fields and Plays in reading order" {
 /// Draws the window as the Rust screenshot shows it. With LULL_SHOTS set to a folder, writes PPMs there.
 fn shot(ui: *const Ui, name: []const u8, ring: []const u32) !void {
     const fonts_mod = @import("fonts.zig");
-    const sys = @import("../sys.zig");
+    const sys = @import("zui").os.sys;
     var body: []const u8 = undefined;
     const fonts = fonts_mod.load(&body);
     const pixels = try testing.allocator.alloc(u32, 360 * 540);
     defer testing.allocator.free(pixels);
-    var c: Canvas = .{ .pixels = pixels, .width = 360, .height = 540, .scale = 1, .clip = .{ .x1 = 360, .y1 = 540 } };
+    var painter: canvas_mod.TestPainter = undefined;
+    try painter.init(&fonts);
+    defer painter.deinit();
+    var c: Canvas = .init(pixels, 360, 540, .one, &painter.renderer);
     ui.draw(&c, &fonts, ring, 300);
     // The ground shows where nothing is drawn, and the play button is the tone.
     try testing.expectEqual(ground.pixel(), pixels[530 * 360 + 200]);
@@ -1557,6 +1564,9 @@ test "the big digits draw at every scale" {
     const fonts_mod = @import("fonts.zig");
     var body: []const u8 = undefined;
     const fonts = fonts_mod.load(&body);
+    var painter: canvas_mod.TestPainter = undefined;
+    try painter.init(&fonts);
+    defer painter.deinit();
     const pixels = try testing.allocator.alloc(u32, 1080 * 1620);
     defer testing.allocator.free(pixels);
     const ring = try testing.allocator.alloc(u32, 300 * 300);
@@ -1568,7 +1578,7 @@ test "the big digits draw at every scale" {
     for ([_]f32{ 1, 2, 3 }) |scale| {
         const w: usize = @intFromFloat(360 * scale);
         const h: usize = @intFromFloat(540 * scale);
-        var c: Canvas = .{ .pixels = pixels[0 .. w * h], .width = w, .height = h, .scale = scale, .clip = .{ .x1 = @intCast(w), .y1 = @intCast(h) } };
+        var c: Canvas = .init(pixels[0 .. w * h], w, h, .{ .per120 = @intFromFloat(@round(scale * 120)) }, &painter.renderer);
         ui.draw(&c, &fonts, ring, 300);
         // Ink in the middle of the big time.
         var inked: usize = 0;
@@ -1582,11 +1592,14 @@ test "the big digits draw at every scale" {
 }
 
 test "fuzz: nothing the sound process sends can crash the window" {
-    const fuzz = @import("../fuzz.zig");
+    const fuzz = @import("zui").os.fuzz;
     const fonts_mod = @import("fonts.zig");
     var rng = fuzz.Rng.init(0x77696e64);
     var body: []const u8 = undefined;
     const fonts = fonts_mod.load(&body);
+    var painter: canvas_mod.TestPainter = undefined;
+    try painter.init(&fonts);
+    defer painter.deinit();
     const ring = try testing.allocator.alloc(u32, 300 * 300);
     defer testing.allocator.free(ring);
     @memset(ring, ground.pixel());
@@ -1641,7 +1654,7 @@ test "fuzz: nothing the sound process sends can crash the window" {
             const scale = rng.pick(f32, &.{ 1, 1.25, 1.5, 2, 3 });
             const w: usize = @intFromFloat(@round(360 * scale));
             const h: usize = @intFromFloat(@round(540 * scale));
-            var c: Canvas = .{ .pixels = pixels[0 .. w * h], .width = w, .height = h, .scale = scale, .clip = .{ .x1 = @intCast(w), .y1 = @intCast(h) } };
+            var c: Canvas = .init(pixels[0 .. w * h], w, h, .{ .per120 = @intFromFloat(@round(scale * 120)) }, &painter.renderer);
             ui.draw(&c, &fonts, ring, 300);
         }
     }

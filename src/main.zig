@@ -5,11 +5,11 @@
 
 const std = @import("std");
 const version = @import("build_options").version;
-const sys = @import("sys.zig");
+const sys = @import("zui").os.sys;
 const why = @import("why.zig");
-const log = @import("log.zig");
+const log = @import("zui").os.log;
 const config = @import("config.zig");
-const signals = @import("signals.zig");
+const signals = @import("zui").os.signals;
 const runinfo = @import("runinfo.zig");
 const track = @import("track.zig");
 const state_mod = @import("state.zig");
@@ -35,7 +35,7 @@ pub const panic = std.debug.FullPanic(struct {
 }.onPanic);
 
 pub fn main(init: std.process.Init.Minimal) u8 {
-    sys.environ = init.environ.block.slice;
+    config.env = .of(init.environ);
     signals.ignorePipe();
     var arg_buf: [64][]const u8 = undefined;
     var count: usize = 0;
@@ -60,7 +60,8 @@ pub fn main(init: std.process.Init.Minimal) u8 {
 
 fn beWindow(run_id: []const u8, asked: ?u64) why.Error!void {
     const paths = try config.Paths.fromEnv();
-    log.start(.window, run_id, paths.logs.slice(), paths.home.slice());
+    // The sound process captures the window's stderr into the log, so echo only when the file fails.
+    log.start(.{ .app = "lull", .process = "window", .run = run_id, .folder = paths.logs.slice(), .home = paths.home.slice(), .stderr_logged = true });
     const still = paths.reducedMotion();
     log.notef("window.starting", "reduced_motion={}", .{still});
     window.run(still, asked) catch |err| {
@@ -76,7 +77,7 @@ fn say(text: []const u8) why.Error!void {
 }
 
 fn fail(e: why.Error) u8 {
-    log.errf("app.failed", "{f}", .{&why.last});
+    log.errf("app.failed", "{f}", .{&why.Why.last});
     log.flush();
     return if (e == error.Usage) 2 else 1;
 }
@@ -88,7 +89,8 @@ fn run(options: config.Options) why.Error!void {
     const paths = try config.Paths.fromEnv();
     var run_buf: [16]u8 = undefined;
     const run_id = log.newRun(&run_buf);
-    log.start(.sound, run_id, paths.logs.slice(), paths.home.slice());
+    // Important lines also go to stderr, for the terminal and the journal.
+    log.start(.{ .app = "lull", .process = "sound", .run = run_id, .folder = paths.logs.slice(), .home = paths.home.slice(), .echo = .always });
     var describe_buf: [512]u8 = undefined;
     log.notef("app.start", "{s} options=Options {{ file: {s}, at: {?d}, play: {}, no_window: {} }}", .{
         runinfo.describe(&describe_buf), options.file orelse "None", options.at, options.play, options.no_window,
@@ -116,7 +118,7 @@ fn lockOrHandOver(options: config.Options, paths: *const config.Paths) why.Error
     while (true) {
         const busy = if (state_mod.lock(paths.runtime.slice())) |fd| return fd else |e| e;
         if (busy != error.Usage) return busy;
-        const saved = why.last;
+        const saved = why.Why.last;
         switch (bus.handOver(paths.token, options.play, options.at, file, .{ .open = options.timer, .focus = options.focus })) {
             .done => {
                 log.note("app.handed_over", "lull was running, so it took this launch");
@@ -125,7 +127,7 @@ fn lockOrHandOver(options: config.Options, paths: *const config.Paths) why.Error
             .refused => return why.fail(.usage, "lull is running, and from outside it only opens sounds inside ~/Music. Quit it first", .{}),
             .not_ready => {
                 if (sys.monoNs() >= deadline) {
-                    why.last = saved;
+                    why.Why.last = saved;
                     return busy;
                 }
                 sys.sleepNs(50 * std.time.ns_per_ms);
@@ -136,7 +138,7 @@ fn lockOrHandOver(options: config.Options, paths: *const config.Paths) why.Error
 
 fn play(options: config.Options, paths: *const config.Paths, store: state_mod.Store, stop: sys.fd_t, run_id: []const u8) why.Error!void {
     const saved = store.load() catch blk: {
-        log.warnf("state.reset", "{f}", .{&why.last});
+        log.warnf("state.reset", "{f}", .{&why.Why.last});
         break :blk state_mod.State{};
     };
     // A file named on the command line is checked before any window appears. Otherwise the window
@@ -218,7 +220,7 @@ fn openFirst(options: config.Options, paths: *const config.Paths, saved: *const 
     var chosen: sys.Path = .{};
     track.choose(&chosen, options.file, saved.trackPath(), paths.music.slice()) catch |e| {
         if (!can_be_empty) return e;
-        log.warnf("app.no_sounds", "{f}", .{&why.last});
+        log.warnf("app.no_sounds", "{f}", .{&why.Why.last});
         return .{ .opened = null, .problem = .no_sounds };
     };
     const same = saved.hasTrack() and std.mem.eql(u8, saved.track.slice(), chosen.slice());
@@ -228,7 +230,7 @@ fn openFirst(options: config.Options, paths: *const config.Paths, saved: *const 
     const chosen_by_person = options.file != null or same;
     const opened = Opened.open(chosen.slice(), start, saved.volume, if (chosen_by_person) null else paths.music.slice()) catch |e| {
         if (!can_be_empty) return e;
-        log.errf("audio.failed", "{f}", .{&why.last});
+        log.errf("audio.failed", "{f}", .{&why.Why.last});
         return .{ .opened = null, .problem = .unreadable };
     };
     return .{ .opened = opened, .problem = if (went_missing) .missing else .none };
@@ -236,13 +238,6 @@ fn openFirst(options: config.Options, paths: *const config.Paths, saved: *const 
 
 test {
     _ = @import("why.zig");
-    _ = @import("sync.zig");
-    _ = @import("sys.zig");
-    _ = @import("log.zig");
-    _ = @import("log/record.zig");
-    _ = @import("log/files.zig");
-    _ = @import("log/limit.zig");
-    _ = @import("private_file.zig");
     _ = @import("timecode.zig");
     _ = @import("audio/level.zig");
     _ = @import("audio/engine.zig");
@@ -256,24 +251,18 @@ test {
     _ = @import("link.zig");
     _ = @import("visual/colour.zig");
     _ = @import("visual/ripples.zig");
-    _ = @import("fuzz.zig");
     _ = @import("audio/spectrum.zig");
-    _ = @import("font.zig");
     _ = @import("window/canvas.zig");
     _ = @import("window/view.zig");
     _ = @import("window/ui.zig");
     _ = @import("window/fonts.zig");
     _ = @import("window/main.zig");
-    _ = @import("wayland/wire.zig");
     _ = @import("remote/icon.zig");
     _ = @import("remote/mod.zig");
     _ = @import("remote/bus.zig");
-    _ = @import("dbus/wire.zig");
-    _ = @import("dbus/conn.zig");
     _ = @import("host.zig");
     _ = @import("front.zig");
     _ = @import("sounds.zig");
-    _ = @import("spawn.zig");
     _ = @import("timer/plan.zig");
     _ = @import("timer/timer.zig");
     _ = @import("timer/fields.zig");

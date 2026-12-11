@@ -3,11 +3,11 @@
 //! The format is the Rust Lull's, so either version reads what the other saved.
 
 const std = @import("std");
-const sys = @import("sys.zig");
+const sys = @import("zui").os.sys;
 const why = @import("why.zig");
-const private_file = @import("private_file.zig");
-const sync = @import("sync.zig");
-const log = @import("log.zig");
+const private_file = @import("zui").os.private_file;
+const sync = @import("zui").os.sync;
+const log = @import("zui").os.log;
 
 /// The volume on first launch (docs/decisions.md#volume).
 pub const default_volume: u8 = 20;
@@ -128,7 +128,7 @@ pub const Saver = struct {
             // No thread: write it here, late rather than never.
             self.next = null;
             self.lock.unlock();
-            self.store.save(state) catch log.errf("state.save_failed", "{f}", .{&why.last});
+            self.store.save(state) catch log.errf("state.save_failed", "{f}", .{&why.Why.last});
             return;
         };
         thread.detach();
@@ -173,7 +173,7 @@ pub const Saver = struct {
             };
             self.next = null;
             self.lock.unlock();
-            self.store.save(&state) catch log.errf("state.save_failed", "{f}", .{&why.last});
+            self.store.save(&state) catch log.errf("state.save_failed", "{f}", .{&why.Why.last});
         }
     }
 };

@@ -2,7 +2,7 @@
 //! Main reads the keys itself in its `poll`, so unlike the Rust Lull there is no keys thread.
 
 const std = @import("std");
-const sys = @import("sys.zig");
+const sys = @import("zui").os.sys;
 const timecode = @import("timecode.zig");
 const keys = @import("keys.zig");
 const linux = std.os.linux;

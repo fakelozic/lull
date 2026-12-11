@@ -122,12 +122,14 @@ pub const most_seconds: u64 = 1 << 32;
 pub const window_width: u32 = 360;
 pub const window_height: u32 = 540;
 
-/// Bytes of pixels a window keeps when it draws at `scale` (in 120ths): its canvas and two shared
-/// buffers for the compositor. Both processes size memory with this, so they agree on it.
+/// Bytes of pixels a window keeps when it draws at `scale` (in 120ths): two shared buffers for
+/// the compositor. Each frame redraws in the buffer itself what that buffer missed (zui's buffer
+/// age), so there is no third copy, as there was before zui. Both processes size memory with
+/// this, so they agree on it.
 pub fn pixelBytes(scale: u32) usize {
     const w: usize = (window_width * scale + 60) / 120;
     const h: usize = (window_height * scale + 60) / 120;
-    return w * h * 4 * 3;
+    return w * h * 4 * 2;
 }
 
 /// From the sound process to the window.
@@ -470,7 +472,7 @@ fn roundTrip(message: ToWindow) !ToWindow {
 }
 
 test "every message survives the trip" {
-    try testing.expectEqual(@as(usize, 20_995_200), (try roundTrip(.{ .grant = pixelBytes(360) })).grant);
+    try testing.expectEqual(@as(usize, 13_996_800), (try roundTrip(.{ .grant = pixelBytes(360) })).grant);
     const title = try roundTrip(.{ .title = "Rain on Window \u{2602} (8h)" });
     try testing.expectEqualStrings("Rain on Window \u{2602} (8h)", title.title);
     for (std.enums.values(Playback)) |playback| for (std.enums.values(Problem)) |problem| {
@@ -582,7 +584,7 @@ test "bytes that are not UTF-8 become U+FFFD" {
 }
 
 test "fuzz: no line from the window can crash the sound process" {
-    const fuzz = @import("fuzz.zig");
+    const fuzz = @import("zui").os.fuzz;
     var rng = fuzz.Rng.init(0x7265712e);
     var buf: [4352]u8 = undefined;
     const samples = [_][]const u8{

@@ -128,3 +128,19 @@ The review and the tools found causes, not just symptoms. Each was fixed where i
 - **Bus messages were trusted after a partial check.** The whole body is now checked against its signature. Big-endian senders are read correctly. Name replies must come from the bus itself, and stale answers from a tray watcher that went away are ignored.
 - **A row could be clicked through a list that changed under the pointer.** A click now counts only if the list is still the same one that was pressed.
 - **Cleanup paths had leaks after errors.** These are fixed with `errdefer` chains in the player and in `main`, and the audio thread's memory is freed only after it has been joined.
+
+## Step 5: onto zui
+
+- **lull's window, glass, tray and media keys moved onto [zui](https://github.com/fakelozic/zui)**, the library made from lull's and tape's shared pieces. lull's own source went from 18.4k to 13.5k lines of Zig: the Wayland client and scanner, the D-Bus wire code, the font reader, the log, the OS helpers and the protocol files are all zui's now. The ring stays lull's own.
+- **Measured back to back against the version before, on the same private headless Mutter:**
+
+  | | Before | On zui |
+  |---|---|---|
+  | Window memory (PSS) | 3.9 MB | 3.4 MB |
+  | Window CPU while playing | 4.0–5.5% | 2.4–5.3% |
+  | Ring frame rate | 31.2 fps | 31.2 fps |
+  | First frame (median of 20 launches) | 29.5 ms | 30 ms |
+
+- **The move made zui faster for everyone.** Profiling lull's frames found per-pixel blending, a linear kerning scan and text measured twice. zui now blends with SIMD vectors (proven byte-identical to the old code), and a full 1920×1200 frame at 1.5x went from 66 to 17.5 ms.
+- **Every test and memory check passes on zui:** unit 157, window e2e 52, glass 15, desktop 62, program 16, window stress 15/15 (peak 11.1 MB), terminal stress 25/25, and memory-check (glibc heap checks clean, ThreadSanitizer 0 warnings, valgrind 0 errors on 22 processes). ThreadSanitizer covers zui's code too: a dependency takes the app's setting unless told otherwise.
+

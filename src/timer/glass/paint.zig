@@ -1,8 +1,14 @@
-//! Paints the glass into pixels. Pure: the same face always gives the same pixels.
+//! Paints the glass on zui's canvas. Pure: the same face always gives the same pixels.
+//!
+//! Before zui it had its own rasteriser, font reader and float masks (220 KB at 2x); now the
+//! body and border are zui boxes, the digits go through zui's glyph cache, and nothing but the
+//! buffer holds pixels.
 
 const std = @import("std");
+const zui = @import("zui");
+const draw = zui.draw;
+const ztext = zui.text;
 const shape = @import("shape.zig");
-const font_mod = @import("../../font.zig");
 const palette_mod = @import("palette.zig");
 const Look = @import("../theme.zig").Look;
 const Phase = @import("../timer.zig").Phase;
@@ -23,6 +29,8 @@ const digit_size: f32 = 20.0;
 const advance_per_em: f32 = 0.6;
 /// `ab_glyph` sizes a font by ascent to descent; the Rust glass asks for 1.32 em of it.
 const line_per_em: f32 = 1.32;
+/// How far the outline reaches past the smoked digits, in logical pixels.
+const outline_reach: f32 = 1.0;
 
 /// Everything that changes what the glass looks like. An equal face needs no redraw.
 pub const Face = struct {
@@ -70,145 +78,100 @@ pub fn clock(buf: *[8]u8, left_ns: u64) []const u8 {
     return std.fmt.bufPrint(buf, "{d:0>2}:{d:0>2}", .{ seconds / 60, seconds % 60 }) catch unreachable;
 }
 
-/// Scratch space for one paint: coverage masks, filled fresh each time. Sized to the bitmap and
-/// grown only when the scale grows, so a glass at 1x keeps 1x worth of it.
-pub const Scratch = struct {
-    text: []f32 = &.{},
-    halo: []f32 = &.{},
-    acc: []f32 = &.{},
+/// The digits' font and the glyphs drawn from it. Made with the glass and gone with it.
+pub const Painter = struct {
+    fonts: ztext.Fonts,
+    cache: ztext.GlyphCache,
+    renderer: ztext.Renderer,
+    /// zui's em size that gives the Rust glass's digits.
+    size: f32,
 
-    /// Room for a `size` bitmap.
-    pub fn fit(self: *Scratch, gpa: std.mem.Allocator, size: [2]usize) error{OutOfMemory}!void {
-        const pixels = size[0] * size[1];
-        // The rasterizer's accumulator is a column wider on each side.
-        const acc = (size[0] + 2) * size[1];
-        if (self.text.len >= pixels and self.acc.len >= acc) return;
-        self.deinit(gpa);
-        errdefer self.deinit(gpa);
-        self.text = try gpa.alloc(f32, pixels);
-        self.halo = try gpa.alloc(f32, pixels);
-        self.acc = try gpa.alloc(f32, acc);
+    /// In place: the renderer points at the fonts and cache inside it.
+    pub fn init(p: *Painter, gpa: std.mem.Allocator) error{OutOfMemory}!void {
+        p.fonts = .{};
+        const id = p.fonts.add(@embedFile("digits.ttf")) catch unreachable;
+        std.debug.assert(id == 0);
+        // Small glyphs only: a few kB of coverage, and a small table.
+        p.cache = try .init(gpa, .{ .slots = 64, .bytes = 64 << 10, .max_side = 256 });
+        p.renderer = .{ .fonts = &p.fonts, .cache = &p.cache };
+        const font = p.fonts.get(0).font;
+        // ab_glyph's scale is the requested height over the font's ascent to descent; zui's is
+        // the em over units per em.
+        p.size = digit_size * line_per_em * font.units_per_em / (font.ascender - font.descender);
     }
 
-    pub fn deinit(self: *Scratch, gpa: std.mem.Allocator) void {
-        gpa.free(self.text);
-        gpa.free(self.halo);
-        gpa.free(self.acc);
-        self.* = .{};
-    }
-
-    /// Bytes held, for the memory budget.
-    pub fn bytes(self: *const Scratch) usize {
-        return (self.text.len + self.halo.len + self.acc.len) * @sizeOf(f32);
+    pub fn deinit(p: *Painter) void {
+        p.cache.deinit();
     }
 };
 
-pub fn digitsFont() font_mod.Font {
-    return font_mod.Font.init(@embedFile("digits.ttf")) catch unreachable;
-}
-
-/// Premultiplied ARGB, as Wayland wants it, into `out` (width * height * 4 bytes). `scratch` must
-/// have been fitted to the face's size.
-pub fn paint(face: *const Face, scratch: *const Scratch, out: []u8) void {
+/// Premultiplied ARGB, as Wayland wants it, over all of `canvas`, which is the face's size at its
+/// scale.
+pub fn paint(face: *const Face, painter: *Painter, canvas: *draw.Canvas) void {
     const w, const h = face.size();
-    std.debug.assert(scratch.text.len >= w * h and scratch.acc.len >= (w + 2) * h and out.len >= w * h * 4);
+    std.debug.assert(canvas.width == w and canvas.height == h and canvas.format == .argb8888);
     const scale = @as(f32, @floatFromInt(face.scale)) / @as(f32, @floatFromInt(scale_one));
     const colours = palette_mod.palette(face.look, face.phase, face.paused, face.frosted);
-    const wide: f32 = @floatFromInt(w);
-    const high: f32 = @floatFromInt(h);
+    canvas.clip = .whole(w, h);
+    canvas.clear(canvas.clip, .transparent);
 
-    const digits = digitsFont();
+    // The body, then its border over it, as the Rust glass lays them.
+    const whole: draw.Rect = .{ .x = 0, .y = 0, .w = @floatFromInt(shape.width), .h = @floatFromInt(shape.height) };
+    canvas.box(whole, .{ .radius = shape.radius, .exponent = draw.circle_exponent, .fill = colour(colours.body) });
+    canvas.box(whole, .{ .radius = shape.radius, .exponent = draw.circle_exponent, .border = .{ .width = colours.border_width, .color = colour(colours.border) } });
+
+    // Places in device pixels, as the Rust glass rounds them, then back to logical for zui.
     const text = face.text();
     const group = square + space + @as(f32, @floatFromInt(text.len)) * digit_size * advance_per_em;
     const square_left = @round((@as(f32, shape.width) - group) / 2 * scale);
     const text_x = @round(square_left + (square + space) * scale);
     const text_y = @round(baseline * scale);
-
-    const mask = scratch.text[0 .. w * h];
-    @memset(mask, 0);
-    const em = digit_size * scale;
-    // ab_glyph's scale: the requested height over the font's ascent to descent.
-    const px_per_unit = em * line_per_em / (digits.ascender - digits.descender);
-    _ = font_mod.drawText(&digits, mask, scratch.acc, w, h, text, text_x, text_y, px_per_unit, em * advance_per_em) catch {};
-    const halo: ?[]const f32 = if (colours.outline != null) spread(mask, scratch.halo, w, h, scale) else null;
-
     const square_top_px = @round(square_top * scale);
     const square_side = @round(square * scale);
-    for (0..h) |y| {
-        for (0..w) |x| {
-            const px = @as(f32, @floatFromInt(x)) + 0.5;
-            const py = @as(f32, @floatFromInt(y)) + 0.5;
-            const edge = shape.distance(px, py, wide, high, shape.radius * scale);
-            const inside = shape.coverage(edge);
-            var pixel: [4]f32 = .{ 0, 0, 0, 0 };
-            over(&pixel, colours.body, inside);
-            const border = inside - shape.coverage(edge + colours.border_width * scale);
-            over(&pixel, colours.border, border);
-            const sq = shape.distance(px - square_left, py - square_top_px, square_side, square_side, 1.5 * scale);
-            over(&pixel, colours.accent, shape.coverage(sq));
-            const at = y * w + x;
-            if (halo) |grown| over(&pixel, colours.outline.?, grown[at]);
-            over(&pixel, colours.text, mask[at]);
-            std.mem.writeInt(u32, out[at * 4 ..][0..4], argb(pixel), .little);
+    canvas.box(.{ .x = square_left / scale, .y = square_top_px / scale, .w = square_side / scale, .h = square_side / scale }, .{
+        .radius = 1.5,
+        .exponent = draw.circle_exponent,
+        .fill = colour(colours.accent),
+    });
+
+    if (colours.outline) |outline| {
+        // The digits drawn around themselves first: a thin line that keeps them readable on white.
+        for (0..8) |i| {
+            const angle = @as(f32, @floatFromInt(i)) * std.math.pi / 4;
+            digits(painter, canvas, text, text_x / scale + @cos(angle) * outline_reach, text_y / scale + @sin(angle) * outline_reach, colour(outline));
         }
+    }
+    digits(painter, canvas, text, text_x / scale, text_y / scale, colour(colours.text));
+}
+
+/// Each character on its own, `advance_per_em` apart, so the time never shifts as it counts.
+fn digits(painter: *Painter, canvas: *draw.Canvas, text: []const u8, x: f32, baseline_y: f32, color: draw.Color) void {
+    const step = digit_size * advance_per_em;
+    for (text, 0..) |_, i| {
+        const run: draw.list.Text = .{
+            .bounds = .{ .x = 0, .y = 0, .w = @floatFromInt(shape.width), .h = @floatFromInt(shape.height) },
+            .x = x + @as(f32, @floatFromInt(i)) * step,
+            .baseline = baseline_y,
+            .face = 0,
+            .size = painter.size,
+            .color = color,
+        };
+        painter.renderer.drawRun(canvas, &run, text[i..][0..1]);
     }
 }
 
-/// Lays a colour over a premultiplied pixel.
-fn over(pixel: *[4]f32, colour: Colour, covered: f32) void {
-    const alpha = colour.alpha * covered;
-    for (0..3) |i| pixel[i] = colour.rgb[i] * alpha + pixel[i] * (1 - alpha);
-    pixel[3] = alpha + pixel[3] * (1 - alpha);
-}
-
-fn argb(pixel: [4]f32) u32 {
-    var out: u32 = 0;
-    // Alpha first, then red, green, blue: one byte each, most significant first.
-    for ([_]usize{ 3, 0, 1, 2 }) |i| {
-        const byte: u32 = @intFromFloat(@round(std.math.clamp(pixel[i], 0, 1) * 255));
-        out = out << 8 | byte;
-    }
-    return out;
-}
-
-/// The text grown by about a pixel: its outline.
-fn spread(mask: []const f32, grown_buf: []f32, w: usize, h: usize, r: f32) []const f32 {
-    const grown = grown_buf[0 .. w * h];
-    @memset(grown, 0);
-    const reach: i32 = @intFromFloat(@ceil(r));
-    var near: [9 * 9]struct { dx: i32, dy: i32, weight: f32 } = undefined;
-    var count: usize = 0;
-    var down = -reach;
-    while (down <= reach) : (down += 1) {
-        var across = -reach;
-        while (across <= reach) : (across += 1) {
-            const weight = std.math.clamp(r + 1 - std.math.hypot(@as(f32, @floatFromInt(across)), @as(f32, @floatFromInt(down))), 0, 1);
-            if (weight > 0 and count < near.len) {
-                near[count] = .{ .dx = across, .dy = down, .weight = weight };
-                count += 1;
-            }
+fn colour(c: Colour) draw.Color {
+    const byte = struct {
+        fn of(v: f32) u8 {
+            return @intFromFloat(@round(std.math.clamp(v, 0, 1) * 255));
         }
-    }
-    for (0..h) |y| {
-        for (0..w) |x| {
-            const covered = mask[y * w + x];
-            if (covered == 0) continue;
-            for (near[0..count]) |n| {
-                const nx = @as(i64, @intCast(x)) + n.dx;
-                const ny = @as(i64, @intCast(y)) + n.dy;
-                if (nx < 0 or ny < 0 or nx >= w or ny >= h) continue;
-                const pixel = &grown[@as(usize, @intCast(ny)) * w + @as(usize, @intCast(nx))];
-                pixel.* = @max(pixel.*, covered * n.weight);
-            }
-        }
-    }
-    return grown;
+    }.of;
+    return .rgba(byte(c.rgb[0]), byte(c.rgb[1]), byte(c.rgb[2]), c.alpha);
 }
 
 const testing = std.testing;
 
-var test_scratch: Scratch = .{};
-var test_out: [(shape.width * 3 + 1) * (shape.height * 3 + 1) * 4]u8 = undefined;
+var test_out: [(shape.width * 3 + 1) * (shape.height * 3 + 1)]u32 = undefined;
 
 fn faceAt(look: Look, left_s: u64, scale: u32) Face {
     return .init(.focus, false, left_s * std.time.ns_per_s, look, true, scale);
@@ -216,9 +179,13 @@ fn faceAt(look: Look, left_s: u64, scale: u32) Face {
 
 fn painted(face: *const Face) []const u8 {
     const w, const h = face.size();
-    test_scratch.fit(std.heap.page_allocator, face.size()) catch unreachable;
-    paint(face, &test_scratch, &test_out);
-    return test_out[0 .. w * h * 4];
+    var painter: Painter = undefined;
+    painter.init(testing.allocator) catch unreachable;
+    defer painter.deinit();
+    var canvas: draw.Canvas = .init(test_out[0 .. w * h], w, h, .argb8888, .{ .per120 = face.scale });
+    paint(face, &painter, &canvas);
+    // Little-endian ARGB: B, G, R, A in memory.
+    return std.mem.sliceAsBytes(test_out[0 .. w * h]);
 }
 
 test "the clock rounds up" {
@@ -233,7 +200,6 @@ test "the clock rounds up" {
 test "every pixel is premultiplied and the corners are clear" {
     for ([_]Look{ .smoked, .light }) |look| {
         for ([_]u32{ 120, 150, 180, 240, 360 }) |scale| {
-            defer test_scratch.deinit(std.heap.page_allocator);
             const face = faceAt(look, 1421, scale);
             const w, const h = face.size();
             const bytes = painted(&face);
@@ -316,17 +282,4 @@ test "the sides are as roomy as the top and long times still fit" {
 test "the same second needs no redraw" {
     try testing.expect(faceAt(.light, 1421, 120).eql(faceAt(.light, 1421, 120)));
     try testing.expect(!faceAt(.light, 1421, 120).eql(faceAt(.light, 1420, 120)));
-}
-
-test "the scratch fits the scale it paints at, and only grows" {
-    var scratch: Scratch = .{};
-    defer scratch.deinit(testing.allocator);
-    try scratch.fit(testing.allocator, sizeAt(240));
-    const at_two = scratch.bytes();
-    // 2x: 216 x 84 pixels, three masks of floats, about 220 KB, not tomat's fixed 1.4 MB.
-    try testing.expect(at_two < 230 * 1024);
-    try scratch.fit(testing.allocator, sizeAt(120));
-    try testing.expectEqual(at_two, scratch.bytes());
-    try scratch.fit(testing.allocator, sizeAt(360));
-    try testing.expect(scratch.bytes() > at_two);
 }

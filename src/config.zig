@@ -1,10 +1,10 @@
 //! Arguments and environment, checked once at startup. Nothing else reads the environment.
 
 const std = @import("std");
-const sys = @import("sys.zig");
+const sys = @import("zui").os.sys;
 const why = @import("why.zig");
 const timecode = @import("timecode.zig");
-const private_file = @import("private_file.zig");
+const private_file = @import("zui").os.private_file;
 const plan = @import("timer/plan.zig");
 
 /// Shown by `--help`. The app's name is lowercase, as the user asked.
@@ -111,6 +111,13 @@ fn eq(a: []const u8, b: []const u8) bool {
     return std.mem.eql(u8, a, b);
 }
 
+/// The environment, set once by `main` before anything else runs. Only read after that.
+pub var env: sys.Environ = .empty;
+
+fn getenv(name: []const u8) ?[]const u8 {
+    return env.get(name);
+}
+
 /// Folders taken from the environment.
 pub const Paths = struct {
     home: sys.Path,
@@ -131,7 +138,7 @@ pub const Paths = struct {
 
     /// Reads the real environment.
     pub fn fromEnv() why.Error!Paths {
-        return fromLookup(sys.getenv);
+        return fromLookup(getenv);
     }
 
     /// Builds the paths from any lookup. Relative values are ignored, as the XDG spec says.

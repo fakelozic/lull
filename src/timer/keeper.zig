@@ -6,10 +6,10 @@
 //! the line's time would tell.
 
 const std = @import("std");
-const sys = @import("../sys.zig");
-const log = @import("../log.zig");
+const sys = @import("zui").os.sys;
+const log = @import("zui").os.log;
 const link = @import("../link.zig");
-const private_file = @import("../private_file.zig");
+const private_file = @import("zui").os.private_file;
 const plan = @import("plan.zig");
 const timer_mod = @import("timer.zig");
 const glass_mod = @import("glass.zig");
@@ -269,7 +269,7 @@ pub const Keeper = struct {
             if (unsupported) {
                 log.note("glass.unavailable", "this desktop can't float a timer over windows (no wlr-layer-shell)");
             } else if (err == error.Protocol and g != null) {
-                log.warnf("glass.failed", "the display refused it: {s}", .{g.?.conn.problemText()});
+                log.warnf("glass.failed", "the display refused it: {s}", .{g.?.problemText()});
             } else log.warnf("glass.failed", "{s}", .{sys.describe(err)});
         }
         self.glass_failure = err;

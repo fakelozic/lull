@@ -6,9 +6,9 @@
 //! own programs, so every argument is bounded here and paths must be inside ~/Music (docs/api.md).
 
 const std = @import("std");
-const sys = @import("../sys.zig");
-const sync = @import("../sync.zig");
-const log = @import("../log.zig");
+const sys = @import("zui").os.sys;
+const sync = @import("zui").os.sync;
+const log = @import("zui").os.log;
 const link = @import("../link.zig");
 const media = @import("../media.zig");
 const plan = @import("../timer/plan.zig");
@@ -20,25 +20,8 @@ pub const name = "org.mpris.MediaPlayer2.lull";
 /// The one object path MPRIS allows.
 pub const object = "/org/mpris/MediaPlayer2";
 
-/// Wayland's permission to take focus, if one came.
-pub const Token = struct {
-    buf: [256]u8 = undefined,
-    len: usize = 0,
-
-    pub fn get(self: *const Token) ?[]const u8 {
-        return if (self.len == 0) null else self.buf[0..self.len];
-    }
-
-    /// Takes a token from outside, if it looks like one: 1 to 256 visible ASCII characters.
-    pub fn from(text: []const u8) Token {
-        var t: Token = .{};
-        if (text.len == 0 or text.len > t.buf.len) return t;
-        for (text) |c| if (c <= 0x20 or c >= 0x7f) return t;
-        @memcpy(t.buf[0..text.len], text);
-        t.len = text.len;
-        return t;
-    }
-};
+/// Wayland's permission to take focus, as the tray sends it: zui's (taken from lull).
+pub const Token = @import("zui").dbus.tray.Token;
 
 /// Who is waiting for an answer to a call: its unique name on the bus and the call's serial.
 pub const Caller = struct {
@@ -337,7 +320,7 @@ test "tokens from outside are bounded" {
 }
 
 test "paths from the bus must be inside music" {
-    const private_file = @import("../private_file.zig");
+    const private_file = @import("zui").os.private_file;
     const music = try private_file.testing_dir.make("bus-music");
     defer private_file.testing_dir.removeTree(music.slice()) catch {};
     const a = try sys.Path.join(&.{ music.slice(), "a.opus" });

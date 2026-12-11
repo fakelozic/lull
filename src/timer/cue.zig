@@ -5,9 +5,10 @@
 //! Taken from the Zig tomat, whose popup was `notify-send`; lull's bus thread sends it instead.
 
 const std = @import("std");
-const sys = @import("../sys.zig");
-const log = @import("../log.zig");
-const spawn = @import("../spawn.zig");
+const sys = @import("zui").os.sys;
+const log = @import("zui").os.log;
+const spawn = @import("zui").os.spawn;
+const config = @import("../config.zig");
 
 /// KDE's own short "done" sound, then the freedesktop one.
 const sounds = [_][]const u8{ "/usr/share/sounds/ocean/stereo/completion-success.oga", "/usr/share/sounds/freedesktop/stereo/complete.oga" };
@@ -61,7 +62,7 @@ pub const Cue = struct {
                 break;
             }
         }
-        for (players) |name| if (spawn.onPath(name)) |path| {
+        for (players) |name| if (spawn.onPath(config.env, name)) |path| {
             cue.player = path;
             break;
         };
@@ -82,7 +83,7 @@ pub const Cue = struct {
         self.reap();
         if (self.count >= most_running) return;
         const player = if (self.player) |*one| one else return;
-        const pid = spawn.spawn(player.z(), &.{ player.z(), self.sound.?.z() }, .{ .remove = &foreign, .own_group = true }) catch return;
+        const pid = spawn.spawn(player.z(), &.{ player.z(), self.sound.?.z() }, .{ .environ = config.env, .remove = &foreign, .own_group = true }) catch return;
         self.running[self.count] = pid;
         self.count += 1;
     }

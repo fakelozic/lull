@@ -6,18 +6,18 @@
 //! The focus timer's glass joins the same poll while a timer runs, and is closed when none does.
 
 const std = @import("std");
-const sys = @import("sys.zig");
-const sync = @import("sync.zig");
+const sys = @import("zui").os.sys;
+const sync = @import("zui").os.sync;
 const why = @import("why.zig");
-const log = @import("log.zig");
+const log = @import("zui").os.log;
 const keys = @import("keys.zig");
 const link = @import("link.zig");
 const track_mod = @import("track.zig");
-const signals = @import("signals.zig");
+const signals = @import("zui").os.signals;
 const runinfo = @import("runinfo.zig");
 const timecode = @import("timecode.zig");
 const state_mod = @import("state.zig");
-const private_file = @import("private_file.zig");
+const private_file = @import("zui").os.private_file;
 const player_mod = @import("audio/player.zig");
 const sounds = @import("sounds.zig");
 const host = @import("host.zig");
@@ -344,7 +344,7 @@ pub const App = struct {
         if (self.scanner) |sc| sc.destroy();
         self.scanner = null;
         if (self.failure) |f| {
-            why.last = f;
+            why.Why.last = f;
             return f.err();
         }
         return finished;
@@ -401,7 +401,7 @@ pub const App = struct {
         }
         log.notef("user.open", "path={s} start={?d}", .{ path, start });
         const opened = Opened.open(path, start orelse 0, self.state.volume, self.music.slice()) catch {
-            log.errf("audio.failed", "{f}", .{&why.last});
+            log.errf("audio.failed", "{f}", .{&why.Why.last});
             self.problem = .unreadable;
             return;
         };
@@ -460,7 +460,7 @@ pub const App = struct {
                 if (self.wanted) |wanted| {
                     self.wanted = null;
                     if (!std.mem.eql(u8, self.state.track.slice(), wanted.path.slice())) {
-                        self.open(wanted.path.slice(), wanted.start) catch log.errf("audio.failed", "{f}", .{&why.last});
+                        self.open(wanted.path.slice(), wanted.start) catch log.errf("audio.failed", "{f}", .{&why.Why.last});
                     } else if (wanted.start) |frame| self.seekTo(frame);
                 }
             },
@@ -756,7 +756,7 @@ pub const App = struct {
             return true;
         }
         self.open(path, start) catch {
-            log.errf("audio.failed", "{f}", .{&why.last});
+            log.errf("audio.failed", "{f}", .{&why.Why.last});
             return false;
         };
         return self.problem != .unreadable;
@@ -898,7 +898,7 @@ pub const App = struct {
         if (self.saved) |saved| if (saved.eql(&self.state)) return;
         if (self.saver == null) self.saver = state_mod.Saver.create(self.store);
         if (self.saver) |saver| saver.post(&self.state) else {
-            self.store.save(&self.state) catch log.errf("state.save_failed", "{f}", .{&why.last});
+            self.store.save(&self.state) catch log.errf("state.save_failed", "{f}", .{&why.Why.last});
         }
         self.saved = self.state;
     }
@@ -910,8 +910,8 @@ pub const App = struct {
         if (self.saver) |saver| {
             // A write under way must end first: both use the same temporary file.
             if (!saver.settle(5 * std.time.ns_per_s)) {
-                why.last = why.Why.make(.state, "the disk did not finish the last write in 5 s", .{});
-                log.errf("state.save_failed", "{f}", .{&why.last});
+                why.Why.last = why.Why.make(.state, "the disk did not finish the last write in 5 s", .{});
+                log.errf("state.save_failed", "{f}", .{&why.Why.last});
                 return false;
             }
             saver.destroy();
@@ -921,7 +921,7 @@ pub const App = struct {
             self.saved = self.state;
             return true;
         } else |_| {
-            log.errf("state.save_failed", "{f}", .{&why.last});
+            log.errf("state.save_failed", "{f}", .{&why.Why.last});
             return false;
         }
     }
@@ -931,7 +931,7 @@ pub const App = struct {
         const clean = if (self.session) |*s| s.player.shutdown(shutdown_grace) else true;
         // The last save is the one that counts: a failure here is not a clean exit.
         const saved = self.saveLast();
-        const failure = if (saved) null else why.last;
+        const failure = if (saved) null else why.Why.last;
         if (clean) {
             if (self.session) |*s| s.player.deinit();
             self.session = null;
@@ -944,7 +944,7 @@ pub const App = struct {
         }
         log.eventf("shutdown.done", "at={f}", .{clock(self.state.position)});
         if (failure) |f| {
-            why.last = f;
+            why.Why.last = f;
             return f.err();
         }
     }

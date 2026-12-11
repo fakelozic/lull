@@ -10,7 +10,7 @@
 //!   hostile file can make the decoder allocate.
 
 const std = @import("std");
-const sys = @import("sys.zig");
+const sys = @import("zui").os.sys;
 const why = @import("why.zig");
 const linux = std.os.linux;
 

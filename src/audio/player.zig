@@ -3,8 +3,8 @@
 //! If the sound server goes away it retries with backoff and resumes at the same place.
 
 const std = @import("std");
-const sys = @import("../sys.zig");
-const sync = @import("../sync.zig");
+const sys = @import("zui").os.sys;
+const sync = @import("zui").os.sync;
 const why = @import("../why.zig");
 const rate = @import("../timecode.zig").rate;
 const Output = @import("../ffi/pulse.zig").Output;
@@ -299,7 +299,7 @@ const Worker = struct {
             // The sound fading out is not to blame. The new one tries again when it takes over.
             go(&next.sound.engine, how) catch next.sound.engine.halt();
         } else {
-            go(self.engine(), how) catch self.fail(why.last);
+            go(self.engine(), how) catch self.fail(why.Why.last);
         }
     }
 
@@ -354,7 +354,7 @@ const Worker = struct {
 
     fn connect(self: *Worker) void {
         const output = Output.connect(self.sound.title(), buffer_frames, request_frames, self.shared.commands.wake_fd, connect_timeout) catch {
-            self.lost(why.last, 0);
+            self.lost(why.Why.last, 0);
             return;
         };
         self.stream = .{ .output = output, .queue = output.queueFrames() orelse buffer_frames, .last_write = sys.monoNs() };
@@ -370,7 +370,7 @@ const Worker = struct {
 
     fn streamOnce(self: *Worker) void {
         self.pump() catch {
-            const failure = why.last;
+            const failure = why.Why.last;
             const unheard = self.closeStream();
             self.lost(failure, unheard);
         };
@@ -390,7 +390,7 @@ const Worker = struct {
             const was_silent = self.engine().isSilent();
             tap.written = tap.total_asked - wanted;
             self.engine().renderWithTap(samples, &tap) catch {
-                const failure = why.last;
+                const failure = why.Why.last;
                 self.engine().halt();
                 self.report.send(.{ .failed = failure });
             };
@@ -453,7 +453,7 @@ const Worker = struct {
     };
 
     fn lost(self: *Worker, failure: why.Why, unheard: u64) void {
-        self.engine().recover(unheard) catch self.fail(why.last);
+        self.engine().recover(unheard) catch self.fail(why.Why.last);
         // The old sound is cut to zero now, so a waiting one can take over.
         self.takeOverIfSilent();
         if (!self.engine().isPlaying()) {

@@ -1,8 +1,8 @@
 //! The window across restarts: starting it, raising it, putting it away, and surviving its crashes.
 
 const std = @import("std");
-const sys = @import("sys.zig");
-const log = @import("log.zig");
+const sys = @import("zui").os.sys;
+const log = @import("zui").os.log;
 const link = @import("link.zig");
 const host = @import("host.zig");
 const plan = @import("timer/plan.zig");

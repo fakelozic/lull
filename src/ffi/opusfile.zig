@@ -3,7 +3,7 @@
 const std = @import("std");
 const why = @import("../why.zig");
 const media = @import("../media.zig");
-const Library = @import("load.zig").Library;
+const Library = @import("zui").os.Library;
 
 const File = *anyopaque;
 const Ptr = ?*anyopaque;
@@ -29,9 +29,17 @@ const Api = struct {
 
 const lib = Library(Api, "libopusfile.so.0");
 
+/// The library's functions. A failure becomes lull's own `.library` failure, with the loader's words.
+fn loaded() why.Error!*const Api {
+    return lib.get() catch {
+        var buf: [256]u8 = undefined;
+        return why.fail(.library, "{s}", .{lib.failure(&buf)});
+    };
+}
+
 /// Loads the library now, so a missing one stops startup instead of the first play.
 pub fn check() why.Error!void {
-    _ = try lib.get();
+    _ = try loaded();
 }
 
 fn readBytes(stream: Ptr, out: [*]u8, count: c_int) callconv(.c) c_int {
@@ -89,7 +97,7 @@ pub const Opus = struct {
 
     /// Another decoder on the same opened sound, with its own place in it.
     pub fn fromMedia(m: *media.Media) why.Error!Opus {
-        const api = try lib.get();
+        const api = try loaded();
         const cursor = std.heap.c_allocator.create(media.Cursor) catch return why.fail(.track, "out of memory", .{});
         cursor.* = .{ .media = m.retain() };
         cursor.allow(open_allowance);

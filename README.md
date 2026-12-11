@@ -9,7 +9,7 @@ This one uses the same files, state format, log format and command line, so it c
 
 ## Needs
 Linux with PipeWire and a Wayland desktop, plus the system's `opusfile` and `pulseaudio-libs` (both loaded at run time, no -devel packages). Zig 0.17.1 to build.
-No toolkit: the window, its fonts and the D-Bus parts are drawn and spoken by lull itself.
+The window, the timer glass, the tray and media keys run on [zui](https://github.com/fakelozic/zui), a small Zig UI library for Wayland built from lull's own code. `zig build` fetches it the first time.
 
 ## Install
 Build and check it first (below), then install. Open **lull** from the app menu, or type `lull` in a terminal.

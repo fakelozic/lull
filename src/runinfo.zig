@@ -1,9 +1,9 @@
 //! Facts for the log: what is running, on what, how much memory, and whether the last run died.
 
 const std = @import("std");
-const sys = @import("sys.zig");
-const log = @import("log.zig");
-const private_file = @import("private_file.zig");
+const sys = @import("zui").os.sys;
+const log = @import("zui").os.log;
+const private_file = @import("zui").os.private_file;
 const version = @import("build_options").version;
 
 /// Version, build and system, for the first line of each run.

@@ -1,7 +1,7 @@
 //! Whether the desktop is dark or light, live. The glass follows it. Taken from the Zig tomat.
 
 const std = @import("std");
-const sys = @import("../sys.zig");
+const sys = @import("zui").os.sys;
 const linux = std.os.linux;
 
 pub const Look = enum {
@@ -165,7 +165,7 @@ test "garbage is no answer" {
 }
 
 test "sees a rename over the file and ignores others" {
-    const pf = @import("../private_file.zig");
+    const pf = @import("zui").os.private_file;
     const folder = try pf.testing_dir.make("watch");
     defer pf.testing_dir.removeTree(folder.slice()) catch {};
     var watch: Watch = .init(folder.slice());
@@ -180,7 +180,7 @@ test "sees a rename over the file and ignores others" {
 }
 
 test "reads the colour file from the config folder, falling back to KDE's defaults, then light" {
-    const pf = @import("../private_file.zig");
+    const pf = @import("zui").os.private_file;
     const folder = try pf.testing_dir.make("theme");
     defer pf.testing_dir.removeTree(folder.slice()) catch {};
     try testing.expectEqual(Look.light, current(folder.slice()));

@@ -5,9 +5,9 @@
 
 const std = @import("std");
 const why = @import("../why.zig");
-const sys = @import("../sys.zig");
+const sys = @import("zui").os.sys;
 const rate = @import("../timecode.zig").rate;
-const Library = @import("load.zig").Library;
+const Library = @import("zui").os.Library;
 
 const Ptr = *anyopaque;
 const Notify = ?*const fn (?Ptr, ?Ptr) callconv(.c) void;
@@ -61,9 +61,17 @@ const Api = struct {
 
 const lib = Library(Api, "libpulse.so.0");
 
+/// The library's functions. A failure becomes lull's own `.library` failure, with the loader's words.
+fn loaded() why.Error!*const Api {
+    return lib.get() catch {
+        var buf: [256]u8 = undefined;
+        return why.fail(.library, "{s}", .{lib.failure(&buf)});
+    };
+}
+
 /// Loads the library now, so a missing one stops startup instead of the first play.
 pub fn check() why.Error!void {
-    _ = try lib.get();
+    _ = try loaded();
 }
 
 const float32le = 5;
@@ -103,7 +111,7 @@ pub const Output = struct {
     /// `request_frames` is how much it asks for at a time: bigger means fewer wakeups.
     /// `watch_fd` (or -1) also ends a `wait` when it becomes readable.
     pub fn connect(title: []const u8, buffer_frames: u32, request_frames: u32, watch_fd: sys.fd_t, timeout_ns: u64) why.Error!*Output {
-        const api = try lib.get();
+        const api = try loaded();
         const deadline = sys.monoNs() + timeout_ns;
         const out = std.heap.c_allocator.create(Output) catch return why.fail(.output, "out of memory", .{});
         out.* = .{ .api = api };
