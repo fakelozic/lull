@@ -77,7 +77,7 @@ pub const Fonts = ztext.Fonts;
 
 fn style(face: Face, size: f32, spacing: f32) ztext.Style {
     // The timer's digits are all one width in the font itself; mono is monospaced.
-    return .{ .face = @intFromEnum(face), .size = size, .spacing = spacing };
+    return .{ .face = @backingInt(face), .size = size, .spacing = spacing };
 }
 
 /// The most corners one `path` call takes, over all its shapes.
@@ -166,7 +166,7 @@ pub const Canvas = struct {
 
     /// The font's line box height, as Slint sizes a Text element.
     pub fn lineHeight(fonts: *const Fonts, face: Face, size: f32) f32 {
-        return fonts.get(@intFromEnum(face)).lineHeight(size);
+        return fonts.get(@backingInt(face)).lineHeight(size);
     }
 
     /// Text whose line box starts at `x, top`. With `max_width`, text that doesn't fit ends in "…".

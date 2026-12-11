@@ -29,7 +29,7 @@ pub fn load(body: *[]const u8) canvas.Fonts {
 test "the faces load" {
     var body: []const u8 = undefined;
     const fonts = load(&body);
-    try std.testing.expect(fonts.get(@intFromEnum(canvas.Face.mono)).font.glyphIndex('0') != 0);
-    try std.testing.expect(fonts.get(@intFromEnum(canvas.Face.body)).font.glyphIndex('a') != 0);
-    for ("0123456789:") |c| try std.testing.expect(fonts.get(@intFromEnum(canvas.Face.digits)).font.glyphIndex(c) != 0);
+    try std.testing.expect(fonts.get(@backingInt(canvas.Face.mono)).font.glyphIndex('0') != 0);
+    try std.testing.expect(fonts.get(@backingInt(canvas.Face.body)).font.glyphIndex('a') != 0);
+    for ("0123456789:") |c| try std.testing.expect(fonts.get(@backingInt(canvas.Face.digits)).font.glyphIndex(c) != 0);
 }

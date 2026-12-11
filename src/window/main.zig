@@ -393,7 +393,7 @@ const Window = struct {
 
     fn keyEvent(self: *Window, e: input.KeyEvent) void {
         if (self.hidden or e.state == .released) return;
-        const k = self.keyOf(@intFromEnum(e.key));
+        const k = self.keyOf(@backingInt(e.key));
         if (e.state == .repeated) {
             // Only keys that step something repeat; Tab, Escape and the shortcuts don't.
             switch (k) {
@@ -577,7 +577,6 @@ const Window = struct {
             self.out_len -= sent;
         }
     }
-
 };
 
 /// The Wayland error, if that is what went wrong, for the log.
