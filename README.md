@@ -1,4 +1,4 @@
-# lull
+# <img src="packaging/lull.svg" width="64" height="64" align="middle" alt=""> lull
 
 A small, calm player for focus sounds on Linux. It plays one long Opus file, loops it with no gap, and resumes where you left off. Written in Zig.
 It has a window with a ring that moves with the sound, a tray icon, media keys, and a focus timer that floats over your windows.
