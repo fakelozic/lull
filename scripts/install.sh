@@ -10,6 +10,9 @@ bin=$HOME/.local/bin/lull
 entry=$data/applications/lull.desktop
 icons=$data/icons/hicolor
 icon=$icons/scalable/apps/lull.svg
+small_sizes="16 22 24 32"  # these get a simpler drawing: the panel, menus and title bars
+
+small_icon() { echo "$icons/$1x$1/apps/lull.svg"; }
 
 refresh() {
   # An existing GTK cache hides new icons until it is rebuilt.
@@ -24,6 +27,7 @@ refresh() {
 case ${1-} in
 --uninstall)
   rm -f "$bin" "$entry" "$icon"
+  for size in $small_sizes; do rm -f "$(small_icon "$size")"; done
   refresh
   echo "Removed lull. Your music, saved place and logs are untouched."
   exit 0 ;;
@@ -59,6 +63,7 @@ put() {
 }
 put 755 "$built" "$bin"
 put 644 packaging/lull.svg "$icon"
+for size in $small_sizes; do put 644 packaging/lull-small.svg "$(small_icon "$size")"; done
 put 644 "$stage/lull.desktop" "$entry"
 refresh
 

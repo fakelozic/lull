@@ -1,81 +1,51 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
-  <!-- Lull's app icon: a solid Spectrum ring and the playing dot. A full disc, so it stands out on a dark panel. -->
-  <circle cx="64" cy="66.67" r="53.33" opacity="0.2"/>
-  <circle cx="64" cy="64" r="53.33" fill="#85d48a"/>
-  <g>
-    <path d="M64 64L64.00 10.67A53.33 53.33 0 0 1 69.29 10.93Z" fill="#85d48a"/>
-    <path d="M64 64L68.65 10.87A53.33 53.33 0 0 1 73.89 11.59Z" fill="#7bd592"/>
-    <path d="M64 64L73.26 11.48A53.33 53.33 0 0 1 78.41 12.66Z" fill="#71d79a"/>
-    <path d="M64 64L77.80 12.49A53.33 53.33 0 0 1 82.84 14.11Z" fill="#67d7a2"/>
-    <path d="M64 64L82.24 13.88A53.33 53.33 0 0 1 87.11 15.94Z" fill="#5cd8aa"/>
-    <path d="M64 64L86.53 15.66A53.33 53.33 0 0 1 91.21 18.14Z" fill="#52d9b2"/>
-    <path d="M64 64L90.66 17.81A53.33 53.33 0 0 1 95.11 20.68Z" fill="#48d9ba"/>
-    <path d="M64 64L94.59 20.32A53.33 53.33 0 0 1 98.77 23.56Z" fill="#3ed9c2"/>
-    <path d="M64 64L98.28 23.15A53.33 53.33 0 0 1 102.16 26.75Z" fill="#35d8ca"/>
-    <path d="M64 64L101.71 26.29A53.33 53.33 0 0 1 105.26 30.21Z" fill="#2ed8d1"/>
-    <path d="M64 64L104.85 29.72A53.33 53.33 0 0 1 108.05 33.94Z" fill="#29d7d9"/>
-    <path d="M64 64L107.68 33.41A53.33 53.33 0 0 1 110.50 37.89Z" fill="#28d6e0"/>
-    <path d="M64 64L110.19 37.34A53.33 53.33 0 0 1 112.60 42.05Z" fill="#2bd5e6"/>
-    <path d="M64 64L112.34 41.47A53.33 53.33 0 0 1 114.33 46.37Z" fill="#30d4ed"/>
-    <path d="M64 64L114.12 45.76A53.33 53.33 0 0 1 115.68 50.82Z" fill="#38d2f3"/>
-    <path d="M64 64L115.51 50.20A53.33 53.33 0 0 1 116.63 55.37Z" fill="#41d0f8"/>
-    <path d="M64 64L116.52 54.74A53.33 53.33 0 0 1 117.18 60.00Z" fill="#4acefd"/>
-    <path d="M64 64L117.13 59.35A53.33 53.33 0 0 1 117.33 64.64Z" fill="#54ccff"/>
-    <path d="M64 64L117.33 64.00A53.33 53.33 0 0 1 117.07 69.29Z" fill="#5ecaff"/>
-    <path d="M64 64L117.13 68.65A53.33 53.33 0 0 1 116.41 73.89Z" fill="#68c8ff"/>
-    <path d="M64 64L116.52 73.26A53.33 53.33 0 0 1 115.34 78.41Z" fill="#71c5ff"/>
-    <path d="M64 64L115.51 77.80A53.33 53.33 0 0 1 113.89 82.84Z" fill="#7bc3ff"/>
-    <path d="M64 64L114.12 82.24A53.33 53.33 0 0 1 112.06 87.11Z" fill="#84c0ff"/>
-    <path d="M64 64L112.34 86.53A53.33 53.33 0 0 1 109.86 91.21Z" fill="#8dbeff"/>
-    <path d="M64 64L110.19 90.66A53.33 53.33 0 0 1 107.32 95.11Z" fill="#96bbff"/>
-    <path d="M64 64L107.68 94.59A53.33 53.33 0 0 1 104.44 98.77Z" fill="#9eb9ff"/>
-    <path d="M64 64L104.85 98.28A53.33 53.33 0 0 1 101.25 102.16Z" fill="#a7b6ff"/>
-    <path d="M64 64L101.71 101.71A53.33 53.33 0 0 1 97.79 105.26Z" fill="#afb3ff"/>
-    <path d="M64 64L98.28 104.85A53.33 53.33 0 0 1 94.06 108.05Z" fill="#b6b1ff"/>
-    <path d="M64 64L94.59 107.68A53.33 53.33 0 0 1 90.11 110.50Z" fill="#beaeff"/>
-    <path d="M64 64L90.66 110.19A53.33 53.33 0 0 1 85.95 112.60Z" fill="#c5acff"/>
-    <path d="M64 64L86.53 112.34A53.33 53.33 0 0 1 81.63 114.33Z" fill="#ccaaff"/>
-    <path d="M64 64L82.24 114.12A53.33 53.33 0 0 1 77.18 115.68Z" fill="#d2a7ff"/>
-    <path d="M64 64L77.80 115.51A53.33 53.33 0 0 1 72.63 116.63Z" fill="#d8a5fc"/>
-    <path d="M64 64L73.26 116.52A53.33 53.33 0 0 1 68.00 117.18Z" fill="#dea3f6"/>
-    <path d="M64 64L68.65 117.13A53.33 53.33 0 0 1 63.36 117.33Z" fill="#e4a1f1"/>
-    <path d="M64 64L64.00 117.33A53.33 53.33 0 0 1 58.71 117.07Z" fill="#e9a0eb"/>
-    <path d="M64 64L59.35 117.13A53.33 53.33 0 0 1 54.11 116.41Z" fill="#ed9ee5"/>
-    <path d="M64 64L54.74 116.52A53.33 53.33 0 0 1 49.59 115.34Z" fill="#f29dde"/>
-    <path d="M64 64L50.20 115.51A53.33 53.33 0 0 1 45.16 113.89Z" fill="#f69bd7"/>
-    <path d="M64 64L45.76 114.12A53.33 53.33 0 0 1 40.89 112.06Z" fill="#f99ad0"/>
-    <path d="M64 64L41.47 112.34A53.33 53.33 0 0 1 36.79 109.86Z" fill="#fd9ac8"/>
-    <path d="M64 64L37.34 110.19A53.33 53.33 0 0 1 32.89 107.32Z" fill="#ff99c1"/>
-    <path d="M64 64L33.41 107.68A53.33 53.33 0 0 1 29.23 104.44Z" fill="#ff99b9"/>
-    <path d="M64 64L29.72 104.85A53.33 53.33 0 0 1 25.84 101.25Z" fill="#ff99b1"/>
-    <path d="M64 64L26.29 101.71A53.33 53.33 0 0 1 22.74 97.79Z" fill="#ff99a9"/>
-    <path d="M64 64L23.15 98.28A53.33 53.33 0 0 1 19.95 94.06Z" fill="#ff9aa1"/>
-    <path d="M64 64L20.32 94.59A53.33 53.33 0 0 1 17.50 90.11Z" fill="#ff9a9a"/>
-    <path d="M64 64L17.81 90.66A53.33 53.33 0 0 1 15.40 85.95Z" fill="#ff9b92"/>
-    <path d="M64 64L15.66 86.53A53.33 53.33 0 0 1 13.67 81.63Z" fill="#ff9d8a"/>
-    <path d="M64 64L13.88 82.24A53.33 53.33 0 0 1 12.32 77.18Z" fill="#ff9e83"/>
-    <path d="M64 64L12.49 77.80A53.33 53.33 0 0 1 11.37 72.63Z" fill="#ffa07b"/>
-    <path d="M64 64L11.48 73.26A53.33 53.33 0 0 1 10.82 68.00Z" fill="#ffa274"/>
-    <path d="M64 64L10.87 68.65A53.33 53.33 0 0 1 10.67 63.36Z" fill="#ffa46d"/>
-    <path d="M64 64L10.67 64.00A53.33 53.33 0 0 1 10.93 58.71Z" fill="#fda667"/>
-    <path d="M64 64L10.87 59.35A53.33 53.33 0 0 1 11.59 54.11Z" fill="#faa961"/>
-    <path d="M64 64L11.48 54.74A53.33 53.33 0 0 1 12.66 49.59Z" fill="#f6ac5c"/>
-    <path d="M64 64L12.49 50.20A53.33 53.33 0 0 1 14.11 45.16Z" fill="#f2ae58"/>
-    <path d="M64 64L13.88 45.76A53.33 53.33 0 0 1 15.94 40.89Z" fill="#eeb154"/>
-    <path d="M64 64L15.66 41.47A53.33 53.33 0 0 1 18.14 36.79Z" fill="#e9b451"/>
-    <path d="M64 64L17.81 37.34A53.33 53.33 0 0 1 20.68 32.89Z" fill="#e3b750"/>
-    <path d="M64 64L20.32 33.41A53.33 53.33 0 0 1 23.56 29.23Z" fill="#ddba50"/>
-    <path d="M64 64L23.15 29.72A53.33 53.33 0 0 1 26.75 25.84Z" fill="#d7bd51"/>
-    <path d="M64 64L26.29 26.29A53.33 53.33 0 0 1 30.21 22.74Z" fill="#d0c053"/>
-    <path d="M64 64L29.72 23.15A53.33 53.33 0 0 1 33.94 19.95Z" fill="#c9c357"/>
-    <path d="M64 64L33.41 20.32A53.33 53.33 0 0 1 37.89 17.50Z" fill="#c2c55b"/>
-    <path d="M64 64L37.34 17.81A53.33 53.33 0 0 1 42.05 15.40Z" fill="#bac860"/>
-    <path d="M64 64L41.47 15.66A53.33 53.33 0 0 1 46.37 13.67Z" fill="#b2ca66"/>
-    <path d="M64 64L45.76 13.88A53.33 53.33 0 0 1 50.82 12.32Z" fill="#a9cd6c"/>
-    <path d="M64 64L50.20 12.49A53.33 53.33 0 0 1 55.37 11.37Z" fill="#a1cf73"/>
-    <path d="M64 64L54.74 11.48A53.33 53.33 0 0 1 60.00 10.82Z" fill="#97d17a"/>
-    <path d="M64 64L59.35 10.87A53.33 53.33 0 0 1 64.64 10.67Z" fill="#8ed282"/>
-  </g>
-  <circle cx="64" cy="64" r="31" fill="#090d0a"/>
-  <circle cx="64" cy="64" r="13.5" fill="#f2f6ec"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+<defs>
+<linearGradient id="sky" x1="0.45" y1="0" x2=".6" y2="1">
+<stop offset="0.000" stop-color="#151744"/>
+<stop offset="0.500" stop-color="#40449B"/>
+<stop offset="1.000" stop-color="#9B86EF"/>
+</linearGradient>
+<linearGradient id="moon" x1=".3" y1="0" x2=".6" y2="1">
+<stop offset="0.000" stop-color="#FFFFEC"/>
+<stop offset="1.000" stop-color="#FFE7B8"/>
+</linearGradient>
+<linearGradient id="near" gradientUnits="userSpaceOnUse" x1="0" y1="60.25" x2="92.878" y2="123.863">
+<stop offset="0.000" stop-color="#AD9EFF"/>
+<stop offset="0.500" stop-color="#7379F8"/>
+<stop offset="1.000" stop-color="#303CAB"/>
+</linearGradient>
+<linearGradient id="far" gradientUnits="userSpaceOnUse" x1="132" y1="50.667" x2="80.333" y2="153.526">
+<stop offset="0.000" stop-color="#B7FAFF"/>
+<stop offset="0.500" stop-color="#6ECBEF"/>
+<stop offset="1.000" stop-color="#5588EA"/>
+</linearGradient>
+<linearGradient id="sea" gradientUnits="userSpaceOnUse" x1="4.45" y1="59.707" x2="40.929" y2="145.781">
+<stop offset="0.000" stop-color="#89FFF3"/>
+<stop offset="0.500" stop-color="#3CBCD4"/>
+<stop offset="1.000" stop-color="#3966DF"/>
+</linearGradient>
+<linearGradient id="near2" gradientUnits="userSpaceOnUse" x1="0" y1="82.338" x2="77.567" y2="157.803">
+<stop offset="0.000" stop-color="#AD9EFF"/>
+<stop offset="0.500" stop-color="#7379F8"/>
+<stop offset="1.000" stop-color="#303CAB"/>
+</linearGradient>
+<linearGradient id="sea2" gradientUnits="userSpaceOnUse" x1="6.4" y1="82.103" x2="26.413" y2="148.109">
+<stop offset="0.000" stop-color="#89FFF3"/>
+<stop offset="0.500" stop-color="#3CBCD4"/>
+<stop offset="1.000" stop-color="#3966DF"/>
+</linearGradient>
+</defs>
+<circle cx="64" cy="67" r="55" fill="#0b102d" opacity="0.23"/>
+<circle cx="64" cy="64" r="55" fill="url(#sky)" opacity="1"/>
+<circle cx="50" cy="49" r="18.5" fill="url(#moon)" opacity="1"/>
+<path d="M85 27Q86 34 92 35Q86 36 85 43Q84 36 78 35Q84 34 85 27" fill="#f2ffff" opacity="1"/>
+<circle cx="97" cy="54" r="1.9" fill="#ccbdfb" opacity="1"/>
+<circle cx="71" cy="23" r="1.45" fill="#b2cafe" opacity="1"/>
+<circle cx="28" cy="43" r="1.5" fill="#e1f5ff" opacity="1"/>
+<path d="M9.004 64.674Q27.337 49.862 52 61C79.363 74.21 94.262 68.723 117.698 52.101A55 55 0 1 1 9.004 64.674Z" fill="url(#near)" opacity="1"/>
+<path d="M13.922 86.742C37.527 94.352 59.974 80.544 79 64Q96.822 49.148 117.402 50.84A55 55 0 0 1 13.922 86.742Z" fill="url(#far)" opacity="1"/>
+<path d="M9.087 60.916C45.832 51.256 70.706 103.693 118.706 69.679A55 55 0 0 1 9.087 60.916Z" fill="url(#sea)" opacity="1"/>
+<path d="M15.041 89.061C36.59 88.419 55.108 62.645 87 79Q99.648 85.696 116.723 79.661A55 55 0 0 1 15.041 89.061Z" fill="url(#near2)" opacity="1"/>
+<path d="M14.133 87.202C44.461 108.381 75.192 67.549 113.466 88.043A55 55 0 0 1 14.133 87.202Z" fill="url(#sea2)" opacity="1"/>
+<circle cx="64" cy="64" r="54.3" stroke="#ddffff" stroke-opacity=".22" stroke-width="1.4" fill="none"/>
 </svg>
