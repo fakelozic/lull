@@ -9,7 +9,7 @@ pub fn build(b: *std.Build) void {
     const release = optimize != .debug;
     const strip = b.option(bool, "strip", "Leave out symbols (default: in release builds)") orelse release;
 
-    const version = b.option([]const u8, "version", "The version lull reports") orelse "0.1.0";
+    const version = b.option([]const u8, "version", "The version lull reports") orelse @import("zui").packageVersion(b, @embedFile("build.zig.zon"));
     const fuzz_rounds = b.option(usize, "fuzz-rounds", "Rounds per fuzz test (default 300)") orelse 300;
     const tsan = b.option(bool, "sanitize-thread", "Build with ThreadSanitizer, to look for races") orelse false;
     const options = b.addOptions();
