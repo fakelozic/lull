@@ -14,7 +14,7 @@ exec prlimit --core=1:1 -- bwrap --die-with-parent --unshare-all --new-session \
   --symlink usr/bin /bin --symlink usr/sbin /sbin --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
   --proc /proc --dev /dev --tmpfs /tmp --tmpfs /run --tmpfs /var \
   --dir /sandbox --perms 0700 --dir /sandbox/run --dir /sandbox/home --dir /sandbox/state \
-  --ro-bind "$HOME/Music" /sandbox/home/Music --ro-bind "$root" /lull --bind "$out" /out \
+  --ro-bind "$HOME/Music/lull" /sandbox/home/Music/lull --ro-bind "$root" /lull --bind "$out" /out \
   --clearenv --setenv KDE_DEBUG 1 --setenv PATH /usr/bin --setenv LANG C.UTF-8 --setenv HOME /sandbox/home \
   --setenv LULL_SCREEN "${LULL_SCREEN:-1920x1080}" \
   --setenv XDG_RUNTIME_DIR /sandbox/run --setenv XDG_STATE_HOME /sandbox/state --chdir /sandbox \

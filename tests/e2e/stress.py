@@ -28,7 +28,7 @@ OUT = pathlib.Path("/out")
 # On disk: the sandbox's /tmp is RAM, and some of these files are big.
 WORK = OUT / "work"
 FIXTURE = pathlib.Path("/lull/tests/fixtures/noise.opus")
-RAIN = next(pathlib.Path("/sandbox/home/Music").glob("*.opus"))
+RAIN = next(pathlib.Path("/sandbox/home/Music/lull").glob("*.opus"))
 BASE = dict(os.environ)
 random.seed(5)
 results = []
@@ -73,10 +73,11 @@ class Run:
         home = WORK / f"home-{name}"
         (home / "state").mkdir(parents=True, exist_ok=True)
         if music:
-            (home / "Music").symlink_to(music)
-        else:
             (home / "Music").mkdir()
-            (home / "Music" / "rain.opus").write_bytes((track or FIXTURE).read_bytes())
+            (home / "Music" / "lull").symlink_to(music)
+        else:
+            (home / "Music" / "lull").mkdir(parents=True)
+            (home / "Music" / "lull" / "rain.opus").write_bytes((track or FIXTURE).read_bytes())
         self.env = {**BASE, "HOME": str(home), "XDG_STATE_HOME": str(home / "state"), **(env or {})}
         self.log = OUT / f"stress-{name}.log"
         self.peak = [0.0, 0.0]
@@ -387,7 +388,7 @@ def file_swapped_while_playing():
     """The track is replaced, then cut short, then deleted under the player."""
     run = Run("file-changes-underneath", "--play", track=RAIN)
     run.wait_for("audio.connected")
-    track = run.home / "Music/rain.opus"
+    track = run.home / "Music/lull/rain.opus"
     time.sleep(2)
     track.write_bytes(os.urandom(4_000_000))  # Rewritten in place, through the same inode.
     run.press(b"\x1b[C" * 20)
@@ -433,8 +434,8 @@ def stuck_terminal():
     """A terminal paused with Ctrl+S: nobody reads stderr."""
     home = WORK / "home-stuck-terminal"
     (home / "state").mkdir(parents=True)
-    (home / "Music").mkdir()
-    (home / "Music" / "rain.opus").write_bytes(FIXTURE.read_bytes())
+    (home / "Music" / "lull").mkdir(parents=True)
+    (home / "Music" / "lull" / "rain.opus").write_bytes(FIXTURE.read_bytes())
     read_end, write_end = os.pipe()
     os.set_blocking(write_end, False)
     try:
@@ -477,8 +478,8 @@ def restart_loop():
     """Started and stopped 100 times in a row: the lock, the marker and the save must hold."""
     run_home = WORK / "home-restarts"
     (run_home / "state").mkdir(parents=True)
-    (run_home / "Music").mkdir()
-    (run_home / "Music" / "rain.opus").write_bytes(FIXTURE.read_bytes())
+    (run_home / "Music" / "lull").mkdir(parents=True)
+    (run_home / "Music" / "lull" / "rain.opus").write_bytes(FIXTURE.read_bytes())
     env = {**BASE, "HOME": str(run_home), "XDG_STATE_HOME": str(run_home / "state")}
     bad = []
     killed = 0

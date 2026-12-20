@@ -112,11 +112,11 @@ const testing = std.testing;
 const full_hd: Pair = .{ 1920, 1080 };
 
 test "starts top centre" {
-    try testing.expectEqual(Pair{ 906, 12 }, home(full_hd));
+    try testing.expectEqual(Pair{ 908, 12 }, home(full_hd));
 }
 
 test "snaps only when close" {
-    try testing.expectEqual(Pair{ 906, 519 }, settle(.{ 913, 525 }, full_hd));
+    try testing.expectEqual(Pair{ 908, 519 }, settle(.{ 913, 525 }, full_hd));
     try testing.expectEqual(Pair{ 12, 1026 }, settle(.{ 5, 1030 }, full_hd));
     try testing.expectEqual(Pair{ 300, 300 }, settle(.{ 300, 300 }, full_hd));
 }
@@ -131,8 +131,8 @@ test "a spot survives saving and a new resolution" {
     var buf: [128]u8 = undefined;
     const read = Spot.parse(try std.fmt.bufPrint(&buf, "{d} {d} DP-1\n", .{ spot.x, spot.y })).?;
     try testing.expect(read.eql(spot));
-    try testing.expectEqual(Pair{ 906, 12 }, read.point(full_hd));
-    try testing.expectEqual(@as(i32, 1226), read.point(.{ 2560, 1440 })[0]);
+    try testing.expectEqual(Pair{ 908, 12 }, read.point(full_hd));
+    try testing.expectEqual(@as(i32, 1228), read.point(.{ 2560, 1440 })[0]);
 }
 
 test "a bad file is ignored" {

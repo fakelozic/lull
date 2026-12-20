@@ -45,29 +45,51 @@ const s3: f32 = 12;
 const s6: f32 = 24;
 const hit: f32 = 44;
 const row_height: f32 = 48;
-const play_size: f32 = 64;
+const play_size: f32 = 56;
 const thumb: f32 = 14;
 const line_width: f32 = 4;
 const radius: f32 = 12;
 const radius_small: f32 = 8;
 const focus_width: f32 = 2;
 
-pub const width: f32 = 360;
-pub const height: f32 = 540;
+pub const width: f32 = 440;
+pub const height: f32 = 470;
 const mark_top: f32 = 22;
-pub const ring_left: f32 = 30;
+pub const ring_left: f32 = (width - ring_size) / 2;
 pub const ring_top: f32 = 18;
 pub const ring_size: f32 = 300;
 const title_top: f32 = 310;
 const detail_top: f32 = 352;
 const sounds_top: f32 = 305;
 const sounds_width: f32 = 92;
-const seek_top: f32 = 371;
-const time_top: f32 = 408;
-const play_top: f32 = 448;
-const volume_left: f32 = 112;
-const volume_label_top: f32 = 456;
-const volume_top: f32 = 472;
+// ---- the one row: Play, the seek bar on its centre line with the times under its ends, and the
+// speaker that opens the volume panel above it ----
+const play_top: f32 = 386;
+const row_mid: f32 = play_top + play_size / 2;
+const bar_left: f32 = s6 + play_size + 18;
+const bar_right: f32 = 380;
+const time_top: f32 = 424;
+const speaker_size: f32 = 24;
+const speaker_x: f32 = 394;
+/// The speaker's hit box: a finger's width around it, on the row.
+const speaker_hit_x: f32 = speaker_x - 10;
+const speaker_hit_w: f32 = speaker_size + 20;
+/// The volume panel: flat, 8 px corners, quieter than the window, the slider and the number on
+/// one line.
+const panel_x: f32 = 262;
+const panel_w: f32 = width - 16 - panel_x;
+const panel_y: f32 = 352;
+const panel_h: f32 = 34;
+const panel_mid: f32 = panel_y + panel_h / 2;
+const panel_bar_left: f32 = panel_x + 14;
+const panel_bar_right: f32 = panel_x + panel_w - 46;
+const panel_number_size: f32 = 12;
+const panel_ground = Colour.hex(0x111612);
+const panel_edge = Colour.hex(0x1d231e);
+const panel_track = Colour.hex(0x232823);
+const panel_knob = Colour.hex(0xdfe4d9);
+/// Half the height of Inter's digits (1490 of 2048 units), in ems: puts a number's middle on a line.
+const digit_middle: f32 = 0.364;
 const sheet_bottom: f32 = 300;
 const sheet_rows: usize = 4;
 const pitch: f32 = row_height + s1;
@@ -80,8 +102,9 @@ const pill_y: f32 = 11;
 const pill_line: f32 = 28;
 const square: f32 = 7;
 /// The drawer covers what the Sounds sheet does at its tallest.
-const drawer_x: f32 = s3;
-const drawer_w: f32 = width - 2 * s3;
+/// As wide as in the first, 360 px window, under the Timer pill: the spare room is on the left.
+const drawer_w: f32 = 336;
+const drawer_x: f32 = width - s3 - drawer_w;
 const drawer_top: f32 = 56;
 const drawer_h: f32 = sheet_bottom - drawer_top;
 const pane_x: f32 = drawer_x + 2 * s3 - s1;
@@ -137,8 +160,15 @@ pub const Key = union(enum) {
 pub const Hit = union(enum) {
     none,
     play,
+    /// The ring: a click plays or pauses, as Play does.
+    ring,
     seek,
+    /// The volume panel's slider.
     volume,
+    /// The speaker after the seek bar: pointing at it opens the volume panel.
+    speaker,
+    /// The open volume panel off its slider, and the gap down to the speaker: keeps it open.
+    panel,
     sounds,
     row: usize,
     /// Inside the list but between rows: swallowed.
@@ -251,11 +281,26 @@ const Slider = struct {
     }
 };
 
-const seek_slider: Slider = .{ .x = s6 - thumb / 2, .y = seek_top, .w = width - 2 * (s6 - thumb / 2), .step = 30 };
-const volume_slider: Slider = .{ .x = volume_left - thumb / 2, .y = volume_top, .w = width - s6 + thumb / 2 - (volume_left - thumb / 2), .step = 5 };
+/// Inside the ring's circle (the square it is drawn in, less its corners).
+fn onRing(x: f32, y: f32) bool {
+    const r = ring_size / 2;
+    const dx = x - (ring_left + r);
+    const dy = y - (ring_top + r);
+    return dx * dx + dy * dy < r * r;
+}
+
+/// Points along each edge of a speaker wave.
+const arc_steps = 12;
+
+/// A touchpad's pixels to one wheel notch over the volume.
+const wheel_notch_px: f32 = 15;
+
+const seek_slider: Slider = .{ .x = bar_left - thumb / 2, .y = row_mid - hit / 2, .w = bar_right - bar_left + thumb, .step = 30 };
+const volume_slider: Slider = .{ .x = panel_bar_left - thumb / 2, .y = panel_mid - hit / 2, .w = panel_bar_right - panel_bar_left + thumb, .step = 5 };
 const sounds_x: f32 = width - sounds_width - s3;
-const sheet_x: f32 = s3;
-const sheet_w: f32 = width - 2 * s3;
+/// Like the drawer: as wide as it was, under Sounds.
+const sheet_w: f32 = 336;
+const sheet_x: f32 = width - s3 - sheet_w;
 
 pub const Ui = struct {
     status: link.Status = .{},
@@ -279,8 +324,20 @@ pub const Ui = struct {
     pressed_list: u64 = 0,
     seek: Drag = .{},
     volume: Drag = .{},
+    /// The pointer opened the volume panel (on the speaker, the panel or the gap between).
+    volume_open: bool = false,
+    /// Where the pointer left the speaker for the panel. While it stays in the triangle from here to
+    /// the panel's bottom edge, the panel stays open, so a slanted way up over the seek bar doesn't
+    /// close it (Floating UI's safe polygon, as Radix and Headless UI menus use).
+    bridge: ?[2]f32 = null,
+    /// The pointer's last place, in logical pixels.
+    pointer: [2]f32 = .{ -1, -1 },
     /// How far the list is scrolled, in pixels.
     scroll: f32 = 0,
+    /// A wheel's turn over the volume not yet a whole notch, in 120ths of one (a high-resolution
+    /// wheel sends parts), and a touchpad's in pixels.
+    wheel_steps: i32 = 0,
+    wheel_px: f32 = 0,
     tone: Colour = first_tone,
     ctrl: bool = false,
     shift: bool = false,
@@ -443,6 +500,7 @@ pub const Ui = struct {
 
     fn showSheet(self: *Ui, show: bool) void {
         if (show and self.drawer_open) self.showDrawer(false);
+        if (show) self.volume_open = false;
         self.sheet_open = show;
         self.dirty = true;
         if (show) {
@@ -457,6 +515,7 @@ pub const Ui = struct {
 
     fn showDrawer(self: *Ui, show: bool) void {
         if (show and self.sheet_open) self.showSheet(false);
+        if (show) self.volume_open = false;
         self.drawer_open = show;
         self.dirty = true;
         self.setFocus(.none);
@@ -478,6 +537,60 @@ pub const Ui = struct {
         if (to == .field and !to.eql(self.focus)) self.caret = .all(&self.typed[to.field / 2][to.field % 2]);
         self.focus = to;
         self.dirty = true;
+    }
+
+    /// Whether the volume panel shows: the pointer is on the speaker or the panel, a drag in it
+    /// goes on, or the keyboard is on the volume.
+    fn panelOpen(self: *const Ui) bool {
+        return self.volume_open or self.volume.active or (self.keyboard and self.focus == .volume);
+    }
+
+    /// Opens or closes the panel as the pointer comes to `where`; a drag keeps it open.
+    fn followPanel(self: *Ui, where: Hit) void {
+        const on = switch (where) {
+            .speaker, .volume, .panel => true,
+            else => false,
+        };
+        if (self.volume.active or on == self.volume_open) return;
+        self.volume_open = on;
+        self.dirty = true;
+    }
+
+    /// Starts the way up to the panel when the pointer leaves the speaker (or the gap above it)
+    /// toward the panel, and ends it on the panel, back on the speaker, or out of the triangle.
+    fn followBridge(self: *Ui, was: [2]f32, x: f32, y: f32) void {
+        if (!self.volume_open) {
+            self.bridge = null;
+            return;
+        }
+        const on_panel = inside(x, y, panel_x, panel_y, panel_w, panel_h);
+        if (self.bridge) |apex| {
+            if (on_panel or !inBridge(apex, x, y) or self.hitAt(x, y).eql(.speaker)) self.bridge = null;
+            return;
+        }
+        const from_below = self.hover.eql(.speaker) or (self.hover.eql(.panel) and !inside(was[0], was[1], panel_x, panel_y, panel_w, panel_h));
+        if (!from_below or on_panel) return;
+        if (inBridge(was, x, y)) self.bridge = was;
+    }
+
+    /// Whether `x, y` is in the triangle from `apex` up to the panel's bottom edge, a little wider.
+    fn inBridge(apex: [2]f32, x: f32, y: f32) bool {
+        const base_y = panel_y + panel_h;
+        if (y > apex[1] or y < base_y - 1) return false;
+        const a = [2]f32{ panel_x - 4, base_y };
+        const b = [2]f32{ panel_x + panel_w + 4, base_y };
+        const side = struct {
+            fn of(p: [2]f32, q: [2]f32, r: [2]f32) f32 {
+                return (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+            }
+        }.of;
+        const at = [2]f32{ x, y };
+        const d1 = side(apex, a, at);
+        const d2 = side(a, b, at);
+        const d3 = side(b, apex, at);
+        const negative = d1 < 0 or d2 < 0 or d3 < 0;
+        const positive = d1 > 0 or d2 > 0 or d3 > 0;
+        return !(negative and positive);
     }
 
     /// Whether a control is on screen now, so it can have focus.
@@ -608,16 +721,25 @@ pub const Ui = struct {
         }
         if (inside(x, y, pill_x, pill_y, pill_w, hit)) return .timer;
         if (x >= sounds_x and x < sounds_x + sounds_width and y >= sounds_top and y < sounds_top + hit) return .sounds;
+        if (self.panelOpen()) {
+            if (inside(x, y, panel_x, panel_y, panel_w, panel_h))
+                return if (x >= volume_slider.x and x < volume_slider.x + volume_slider.w) .volume else .panel;
+            // The gap between the panel and the speaker, so the way up doesn't close it.
+            if (x >= speaker_hit_x and x < speaker_hit_x + speaker_hit_w and y >= panel_y + panel_h and y < row_mid - hit / 2) return .panel;
+        }
+        if (x >= speaker_hit_x and x < speaker_hit_x + speaker_hit_w and y >= row_mid - hit / 2 and y < row_mid + hit / 2) return .speaker;
+        if (self.panelOpen()) if (self.bridge) |apex| if (inBridge(apex, x, y)) return .panel;
         if (seek_slider.contains(x, y)) return .seek;
         if (x >= s6 and x < s6 + play_size and y >= play_top and y < play_top + play_size) return .play;
-        if (volume_slider.contains(x, y)) return .volume;
+        if (onRing(x, y)) return .ring;
         return .none;
     }
 
     pub fn cursorAt(self: *const Ui, x: f32, y: f32) Cursor {
         return switch (self.hitAt(x, y)) {
-            .play, .seek => if (self.hasSound()) .pointer else .default,
+            .play, .seek, .ring => if (self.hasSound()) .pointer else .default,
             .volume, .sounds, .timer, .start, .link, .pause, .stop => .pointer,
+            .speaker, .panel => .default,
             .field => .text,
             .row => |i| if (self.rows[i].playable) .pointer else .default,
             else => .default,
@@ -625,7 +747,14 @@ pub const Ui = struct {
     }
 
     pub fn pointerMoved(self: *Ui, x: f32, y: f32) void {
-        const now = self.hitAt(x, y);
+        const was = self.pointer;
+        self.pointer = .{ x, y };
+        self.followBridge(was, x, y);
+        var now = self.hitAt(x, y);
+        // Onto the speaker opens the panel, and then what is under the pointer may be it.
+        self.followPanel(now);
+        now = self.hitAt(x, y);
+        self.followPanel(now);
         if (!now.eql(self.hover)) {
             self.hover = now;
             self.dirty = true;
@@ -642,6 +771,10 @@ pub const Ui = struct {
     }
 
     pub fn pointerLeft(self: *Ui) void {
+        self.wheelAway();
+        self.bridge = null;
+        self.pointer = .{ -1, -1 };
+        self.followPanel(.none);
         if (!self.hover.eql(.none)) self.dirty = true;
         self.hover = .none;
     }
@@ -686,10 +819,13 @@ pub const Ui = struct {
         if (self.volume.active) {
             self.volume.active = false;
             if (!self.volume.cancelled) self.setVolume(volume_slider.at(x, 100));
+            // Let go off the panel, it closes.
+            self.followPanel(where);
         }
         // A click happens on release inside what was pressed, so sliding off cancels.
         switch (self.pressed) {
             .play => if (where.eql(.play)) self.toggle(),
+            .ring => if (where.eql(.ring)) self.toggle(),
             .row => |i| if (where.eql(.{ .row = i }) and self.list == self.pressed_list) self.choose(i),
             .start => |row| if (where.eql(.{ .start = row }) and !self.running()) self.startRow(row),
             .link => if (where.eql(.link)) self.toggleLink(),
@@ -701,16 +837,44 @@ pub const Ui = struct {
         self.dirty = true;
     }
 
-    /// A wheel turn over the list, in pixels.
-    pub fn wheel(self: *Ui, x: f32, y: f32, by: f32) void {
-        if (!self.sheet_open or self.row_count <= self.rowsShown()) return;
-        switch (self.hitAt(x, y)) {
-            .row, .sheet => {
+    /// A wheel turn: `by` in pixels, and `steps120` its notches in 120ths when a wheel made it
+    /// (0 from a touchpad). Over the Sounds list it scrolls. Over the speaker or its open panel,
+    /// each notch is one 5% step, as the keys and the tray take, up louder, with the panel showing
+    /// it; a touchpad counts 15 px a notch, as zui counts a notch without pixels.
+    pub fn wheel(self: *Ui, x: f32, y: f32, by: f32, steps120: i32) void {
+        const where = self.hitAt(x, y);
+        switch (where) {
+            .row, .sheet => if (self.row_count > self.rowsShown()) {
                 self.scroll = std.math.clamp(self.scroll + by, 0, self.maxScroll());
                 self.dirty = true;
             },
-            else => {},
+            .speaker, .volume, .panel => {
+                self.followPanel(where);
+                self.wheelVolume(by, steps120);
+            },
+            else => self.wheelAway(),
         }
+    }
+
+    fn wheelVolume(self: *Ui, by: f32, steps120: i32) void {
+        if (steps120 != 0) {
+            self.wheel_px = 0;
+            self.wheel_steps +|= steps120;
+        } else {
+            self.wheel_px = std.math.clamp(self.wheel_px + by, -100 * wheel_notch_px, 100 * wheel_notch_px);
+            const whole = @trunc(self.wheel_px / wheel_notch_px);
+            self.wheel_px -= whole * wheel_notch_px;
+            self.wheel_steps +|= @as(i32, @intFromFloat(whole)) * 120;
+        }
+        const notches = @divTrunc(self.wheel_steps, 120);
+        self.wheel_steps -= notches * 120;
+        if (notches != 0) self.louder(-@as(i64, notches) * @as(i64, @intCast(volume_slider.step)));
+    }
+
+    /// The wheel turned elsewhere: a part notch left over the volume doesn't count later.
+    fn wheelAway(self: *Ui) void {
+        self.wheel_steps = 0;
+        self.wheel_px = 0;
     }
 
     // ---- keys ----
@@ -860,19 +1024,15 @@ pub const Ui = struct {
         self.drawSlider(c, seek_slider, self.seekShown(), self.status.total, self.hasSound(), self.focus == .seek, self.hover.eql(.seek) or self.seek.active);
         if (self.hasSound()) {
             var buf: [24]u8 = undefined;
-            _ = c.text(fonts, .mono, time_size, s6, time_top, if (self.seek.active) ink else quiet, timecode.format(&buf, self.seekShown()), null, 0);
+            _ = c.text(fonts, .figures, time_size, bar_left, time_top, if (self.seek.active) ink else quiet, timecode.format(&buf, self.seekShown()), null, 0);
             const total = timecode.format(&buf, self.status.total);
-            const w = Canvas.measure(fonts, .mono, time_size, 0, total);
-            _ = c.text(fonts, .mono, time_size, width - s6 - w, time_top, quiet, total, null, 0);
+            const w = Canvas.measure(fonts, .figures, time_size, 0, total);
+            _ = c.text(fonts, .figures, time_size, bar_right - w, time_top, quiet, total, null, 0);
         }
         self.drawPlay(c);
-        _ = c.text(fonts, .body, label_size, volume_left, volume_label_top, quiet, "Volume", null, 0);
-        var percent_buf: [8]u8 = undefined;
-        const percent = std.fmt.bufPrint(&percent_buf, "{d}%", .{self.volumeShown()}) catch unreachable;
-        const pw = Canvas.measure(fonts, .mono, time_size, 0, percent);
-        _ = c.text(fonts, .mono, time_size, width - s6 - pw, volume_label_top, ink, percent, null, 0);
-        self.drawSlider(c, volume_slider, self.volumeShown(), 100, true, self.focus == .volume, self.hover.eql(.volume) or self.volume.active);
+        self.drawSpeaker(c);
         self.drawPill(c, fonts);
+        if (self.panelOpen()) self.drawPanel(c, fonts);
         if (self.drawer_open) self.drawDrawer(c, fonts);
         if (self.sheet_open) self.drawSheet(c, fonts);
     }
@@ -904,10 +1064,10 @@ pub const Ui = struct {
                 c.box(pill_x + s1, line_y, pill_w - 2 * s1, pill_line, pill_line / 2, tint.mix(ground, if (lit) 0.2 else 0.5), 1.5);
                 var buf: [16]u8 = undefined;
                 const time = clockText(&buf, t.seconds);
-                const tw = Canvas.measure(fonts, .mono, label_size, 0, time);
-                const lh = Canvas.lineHeight(fonts, .mono, label_size);
+                const tw = Canvas.measure(fonts, .figures, label_size, 0, time);
+                const lh = Canvas.lineHeight(fonts, .figures, label_size);
                 const tx = ax - s2 - tw;
-                _ = c.text(fonts, .mono, label_size, tx, pill_y + (hit - lh) / 2, ink, time, null, 0);
+                _ = c.text(fonts, .figures, label_size, tx, pill_y + (hit - lh) / 2, ink, time, null, 0);
                 c.box(tx - s2 - square, pill_y + (hit - square) / 2, square, square, 1.5, tint, 0);
             },
         }
@@ -963,19 +1123,19 @@ pub const Ui = struct {
         c.box(at[0], at[1], field_w, field_h, radius_small, if (focused) ink else edge, if (focused) focus_width else 1);
         c.box(at[0] + 2, at[1] + 2, field_w - 4, field_h - 4, radius_small - 2, if (hovered and !focused) row_hover else row_colour, 0);
         const size = body_size;
-        const lh = Canvas.lineHeight(fonts, .mono, size);
+        const lh = Canvas.lineHeight(fonts, .figures, size);
         const tx = at[0] + s3;
         const ty = at[1] + (field_h - lh) / 2;
         const shown = text.slice();
         if (focused and self.caret.selected()) {
             const r = self.caret.range();
-            const x0 = tx + Canvas.measure(fonts, .mono, size, 0, shown[0..r[0]]);
-            const x1 = tx + Canvas.measure(fonts, .mono, size, 0, shown[0..r[1]]);
+            const x0 = tx + Canvas.measure(fonts, .figures, size, 0, shown[0..r[0]]);
+            const x1 = tx + Canvas.measure(fonts, .figures, size, 0, shown[0..r[1]]);
             c.box(x0, ty, x1 - x0, lh, 2, focus_colour.mix(row_colour, 0.55), 0);
         }
-        _ = c.text(fonts, .mono, size, tx, ty, if (fields.valid(shown)) ink else quiet, shown, null, 0);
+        _ = c.text(fonts, .figures, size, tx, ty, if (fields.valid(shown)) ink else quiet, shown, null, 0);
         if (focused and !self.caret.selected()) {
-            const cx = tx + Canvas.measure(fonts, .mono, size, 0, shown[0..@min(self.caret.at, text.len)]);
+            const cx = tx + Canvas.measure(fonts, .figures, size, 0, shown[0..@min(self.caret.at, text.len)]);
             c.box(cx, ty + 2, 2, lh - 4, 0, ink, 0);
         }
         const unit = "min";
@@ -997,8 +1157,8 @@ pub const Ui = struct {
         _ = c.text(fonts, .body, label_size, pane_x + pane_w - thw, heading_top + (lh - thl) / 2, quiet, then, null, 0);
         var buf: [16]u8 = undefined;
         const time = clockText(&buf, t.seconds);
-        const bw = Canvas.measure(fonts, .digits, big_size, 0, time);
-        _ = c.text(fonts, .digits, big_size, (width - bw) / 2, big_top, if (t.paused) quiet else ink, time, null, 0);
+        const bw = Canvas.measure(fonts, .clock, big_size, 0, time);
+        _ = c.text(fonts, .clock, big_size, (width - bw) / 2, big_top, if (t.paused) quiet else ink, time, null, 0);
         // How much of the phase has gone.
         c.box(pane_x, bar_top, pane_w, line_width, line_width / 2, track_colour, 0);
         const part: f32 = if (t.total > 0) std.math.clamp(1 - @as(f32, @floatFromInt(t.seconds)) / @as(f32, @floatFromInt(t.total)), 0, 1) else 0;
@@ -1007,7 +1167,7 @@ pub const Ui = struct {
         self.drawButton(c, fonts, .stop, pane_x + button_w + s3, "Stop", null);
         const hint_text = "Drag the floating timer to move it";
         const hw = Canvas.measure(fonts, .body, time_size, 0, hint_text);
-        _ = c.text(fonts, .body, time_size, @max(pane_x, (width - hw) / 2), hint_top, quiet, hint_text, pane_w, 0);
+        _ = c.text(fonts, .body, time_size, @max(pane_x, pane_x + (pane_w - hw) / 2), hint_top, quiet, hint_text, pane_w, 0);
     }
 
     /// One of the two equal buttons. `tone` fills it; without one it is quiet.
@@ -1050,6 +1210,123 @@ pub const Ui = struct {
         if (enabled) c.box(s.x + s.span() * part, s.y + (hit - thumb) / 2, thumb, thumb, thumb / 2, if (lit) white else ink, 0);
     }
 
+    /// The speaker, with no wave at 0, one to half way, two above.
+    fn drawSpeaker(self: *const Ui, c: *Canvas) void {
+        const lit = self.panelOpen() or self.hover.eql(.speaker);
+        const body = rounded(.{ .{ 1, 9 }, .{ 4.5, 9 }, .{ 9, 5 }, .{ 9, 19 }, .{ 4.5, 15 }, .{ 1, 15 } }, 1.1);
+        const level = self.volumeShown();
+        const low = arc(3.5, 46);
+        const mid = arc(7.5, 48);
+        const high = arc(11.5, 50);
+        // Off: a cross where the waves go.
+        const cross_a = capsule(.{ 13.5, 9 }, .{ 19.5, 15 });
+        const cross_b = capsule(.{ 13.5, 15 }, .{ 19.5, 9 });
+        const shapes: []const []const [2]f32 = if (level == 0) &.{ &body, &cross_a, &cross_b } else if (level <= 33) &.{ &body, &low } else if (level <= 66) &.{ &body, &low, &mid } else &.{ &body, &low, &mid, &high };
+        c.path(speaker_x, row_mid - speaker_size / 2, speaker_size, speaker_size, 24, 24, shapes, if (lit) ink else quiet);
+    }
+
+    const corner_steps = 4;
+    const cap_steps = 5;
+
+    /// A polygon with each corner turned into an arc of radius `r`.
+    fn rounded(comptime corners: [6][2]f32, r: f32) [6 * (corner_steps + 1)][2]f32 {
+        var out: [6 * (corner_steps + 1)][2]f32 = undefined;
+        for (corners, 0..) |p, i| {
+            const a = corners[(i + 5) % 6];
+            const b = corners[(i + 1) % 6];
+            const u = unitOf(.{ a[0] - p[0], a[1] - p[1] });
+            const v = unitOf(.{ b[0] - p[0], b[1] - p[1] });
+            const half = std.math.acos(std.math.clamp(u[0] * v[0] + u[1] * v[1], -1, 1)) / 2;
+            const d = r / @tan(half);
+            const bis = unitOf(.{ u[0] + v[0], u[1] + v[1] });
+            const centre = [2]f32{ p[0] + bis[0] * r / @sin(half), p[1] + bis[1] * r / @sin(half) };
+            const t1 = [2]f32{ p[0] + u[0] * d, p[1] + u[1] * d };
+            const t2 = [2]f32{ p[0] + v[0] * d, p[1] + v[1] * d };
+            const a1 = std.math.atan2(t1[1] - centre[1], t1[0] - centre[0]);
+            var a2 = std.math.atan2(t2[1] - centre[1], t2[0] - centre[0]);
+            if (a2 - a1 > std.math.pi) a2 -= 2 * std.math.pi;
+            if (a1 - a2 > std.math.pi) a2 += 2 * std.math.pi;
+            for (0..corner_steps + 1) |k| {
+                const t = a1 + (a2 - a1) * @as(f32, @floatFromInt(k)) / corner_steps;
+                out[i * (corner_steps + 1) + k] = .{ centre[0] + r * @cos(t), centre[1] + r * @sin(t) };
+            }
+        }
+        return out;
+    }
+
+    fn unitOf(v: [2]f32) [2]f32 {
+        const l = @sqrt(v[0] * v[0] + v[1] * v[1]);
+        return .{ v[0] / l, v[1] / l };
+    }
+
+    /// A line 2 units thick from `p0` to `p1`, with round ends.
+    fn capsule(p0: [2]f32, p1: [2]f32) [2 * (cap_steps + 1)][2]f32 {
+        var out: [2 * (cap_steps + 1)][2]f32 = undefined;
+        const dir = std.math.atan2(p1[1] - p0[1], p1[0] - p0[0]);
+        for (0..cap_steps + 1) |k| {
+            const t = dir - std.math.pi / 2.0 + std.math.pi * @as(f32, @floatFromInt(k)) / cap_steps;
+            out[k] = .{ p1[0] + @cos(t), p1[1] + @sin(t) };
+            out[cap_steps + 1 + k] = .{ p0[0] + @cos(t + std.math.pi), p0[1] + @sin(t + std.math.pi) };
+        }
+        return out;
+    }
+
+    /// One of the speaker's waves: a band 2 units thick around `r`, `degrees` either side of level,
+    /// centred where the speaker's cone ends, with round ends.
+    fn arc(r: f32, degrees: f32) [2 * (arc_steps + 1) + 2 * (cap_steps - 1)][2]f32 {
+        var out: [2 * (arc_steps + 1) + 2 * (cap_steps - 1)][2]f32 = undefined;
+        const cx: f32 = 10;
+        const cy: f32 = 12;
+        const span = degrees * std.math.pi / 180;
+        var n: usize = 0;
+        // Outside edge, top to bottom.
+        for (0..arc_steps + 1) |i| {
+            const t = (@as(f32, @floatFromInt(i)) / arc_steps * 2 - 1) * span;
+            out[n] = .{ cx + (r + 1) * @cos(t), cy + (r + 1) * @sin(t) };
+            n += 1;
+        }
+        // The bottom end's cap: a half circle around the band's middle.
+        for (1..cap_steps) |k| {
+            const e = [2]f32{ cx + r * @cos(span), cy + r * @sin(span) };
+            const t = span + std.math.pi * @as(f32, @floatFromInt(k)) / cap_steps;
+            out[n] = .{ e[0] + @cos(t), e[1] + @sin(t) };
+            n += 1;
+        }
+        // Inside edge, bottom to top.
+        for (0..arc_steps + 1) |i| {
+            const t = (1 - @as(f32, @floatFromInt(i)) / arc_steps * 2) * span;
+            out[n] = .{ cx + (r - 1) * @cos(t), cy + (r - 1) * @sin(t) };
+            n += 1;
+        }
+        // The top end's cap.
+        for (1..cap_steps) |k| {
+            const e = [2]f32{ cx + r * @cos(-span), cy + r * @sin(-span) };
+            const t = -span + std.math.pi + std.math.pi * @as(f32, @floatFromInt(k)) / cap_steps;
+            out[n] = .{ e[0] + @cos(t), e[1] + @sin(t) };
+            n += 1;
+        }
+        return out;
+    }
+
+    /// The volume panel: a flat box, the slider, and the number centred on the slider's line.
+    fn drawPanel(self: *const Ui, c: *Canvas, fonts: *const Fonts) void {
+        c.box(panel_x, panel_y, panel_w, panel_h, radius_small, panel_ground, 0);
+        c.box(panel_x, panel_y, panel_w, panel_h, radius_small, panel_edge, 1);
+        const s = volume_slider;
+        const value = self.volumeShown();
+        const part = @as(f32, @floatFromInt(value)) / 100;
+        if (self.keyboard and self.focus == .volume) c.box(s.x, panel_mid - s6 / 2, s.w, s6, radius_small, ink, focus_width);
+        c.box(s.x + thumb / 2, panel_mid - line_width / 2, s.span(), line_width, line_width / 2, panel_track, 0);
+        if (part > 0) c.box(s.x + thumb / 2, panel_mid - line_width / 2, s.span() * part, line_width, line_width / 2, self.tone, 0);
+        const lit = self.hover.eql(.volume) or self.volume.active;
+        c.box(s.x + s.span() * part, panel_mid - thumb / 2, thumb, thumb, thumb / 2, if (lit) white else panel_knob, 0);
+        var buf: [8]u8 = undefined;
+        const percent = std.fmt.bufPrint(&buf, "{d}%", .{value}) catch unreachable;
+        const w = Canvas.measure(fonts, .figures, panel_number_size, 0, percent);
+        const top = panel_mid - Canvas.ascent(fonts, .figures, panel_number_size) + digit_middle * panel_number_size;
+        _ = c.text(fonts, .figures, panel_number_size, panel_x + panel_w - 12 - w, top, quiet, percent, null, 0);
+    }
+
     fn drawPlay(self: *const Ui, c: *Canvas) void {
         const enabled = self.hasSound();
         if (self.keyboard and self.focus == .play) {
@@ -1059,7 +1336,7 @@ pub const Ui = struct {
         const pressed = self.pressed.eql(.play) and self.hover.eql(.play);
         const fill = if (!enabled) track_colour else if (pressed) self.tone.darker(0.18) else if (self.hover.eql(.play)) self.tone.brighter(0.10) else self.tone;
         c.box(s6, play_top, play_size, play_size, play_size / 2, fill, 0);
-        const icon = 26.0;
+        const icon = 24.0;
         const ix = s6 + (play_size - icon) / 2;
         const iy = play_top + (play_size - icon) / 2;
         const colour = if (enabled) on_tone else quiet;
@@ -1114,7 +1391,7 @@ pub const Ui = struct {
             }
         }
         c.clip = saved_clip;
-        const footer = if (self.row_count == 0) "Add .opus files to ~/Music." else "More appear as you add them to ~/Music.";
+        const footer = if (self.row_count == 0) "Add .opus files to ~/Music/lull." else "More appear as you add them to ~/Music/lull.";
         const fx = sheet_x + 2 * s3 - s1;
         const flh = Canvas.lineHeight(fonts, .body, label_size);
         _ = c.text(fonts, .body, label_size, fx, top + h - hit + s1 + (hit - s2 - flh) / 2, quiet, footer, sheet_w - 2 * (fx - sheet_x), 0);
@@ -1145,6 +1422,9 @@ fn upperAscii(buf: *[256]u8, text: []const u8) []const u8 {
 // ---- The Rust window's promises, in memory ----
 
 const testing = std.testing;
+/// The window in whole pixels at 1x, for the tests' pictures.
+const test_w: usize = @intFromFloat(width);
+const test_h: usize = @intFromFloat(height);
 const rain = "Rain on Window with Thunder (8h)";
 
 fn rainUi(playback: link.Playback) Ui {
@@ -1175,13 +1455,13 @@ fn answer(ui: *Ui, playback: link.Playback) void {
 test "play and pause" {
     var ui = rainUi(.paused);
     var buf: [8]link.Request = undefined;
-    click(&ui, 56, 480);
+    click(&ui, 52, 414);
     try testing.expectEqualDeep(@as([]const link.Request, &.{.{ .set_playing = true }}), taken(&ui, &buf));
     try testing.expect(ui.playing());
-    click(&ui, 56, 480);
+    click(&ui, 52, 414);
     try testing.expectEqualDeep(@as([]const link.Request, &.{.{ .set_playing = false }}), taken(&ui, &buf));
-    ui.pointerMoved(56, 480);
-    ui.press(56, 480);
+    ui.pointerMoved(52, 414);
+    ui.press(52, 414);
     ui.pointerMoved(220, 250);
     ui.release(220, 250);
     try testing.expectEqual(@as(usize, 0), taken(&ui, &buf).len);
@@ -1190,36 +1470,144 @@ test "play and pause" {
 test "seek commits on release" {
     var ui = rainUi(.paused);
     var buf: [8]link.Request = undefined;
-    ui.pointerMoved(60, 393);
-    ui.press(60, 393);
-    ui.pointerMoved(180, 393);
+    ui.pointerMoved(130, 414);
+    ui.press(130, 414);
+    ui.pointerMoved(239, 414);
     try testing.expectEqual(@as(usize, 0), taken(&ui, &buf).len);
-    ui.release(180, 393);
+    ui.release(239, 414);
     const got = taken(&ui, &buf);
     try testing.expectEqual(@as(usize, 1), got.len);
     try testing.expect(@max(got[0].seek, 14_406) - @min(got[0].seek, 14_406) < 150);
 
-    ui.press(60, 393);
-    ui.pointerMoved(300, 393);
+    ui.press(130, 414);
+    ui.pointerMoved(348, 414);
     ui.key(.escape, false);
-    ui.release(300, 393);
+    ui.release(348, 414);
     try testing.expectEqual(@as(usize, 0), taken(&ui, &buf).len);
 
-    ui.press(180, 393);
-    ui.pointerMoved(900, 393);
-    ui.release(900, 393);
+    ui.press(239, 414);
+    ui.pointerMoved(900, 414);
+    ui.release(900, 414);
     try testing.expectEqualDeep(@as([]const link.Request, &.{.{ .seek = 28_813 }}), taken(&ui, &buf));
 }
 
-test "volume follows the drag" {
+test "the speaker opens the volume panel, and the volume follows a drag in it" {
     var ui = rainUi(.paused);
     var buf: [8]link.Request = undefined;
-    ui.pointerMoved(150, 494);
-    ui.press(150, 494);
-    ui.pointerMoved(224, 494);
+    // Closed, the panel's place is the window's: nothing to drag there.
+    try testing.expect(!ui.hitAt(300, 369).eql(.volume));
+    ui.pointerMoved(406, 414);
+    try testing.expect(ui.panelOpen() and ui.hitAt(300, 369).eql(.volume));
+    // The gap on the way up, and the number's end of the panel, keep it open.
+    ui.pointerMoved(406, 389);
+    ui.pointerMoved(410, 369);
+    try testing.expect(ui.panelOpen());
+    ui.pointerMoved(300, 369);
+    ui.press(300, 369);
+    ui.pointerMoved(327, 369);
     const sent = taken(&ui, &buf);
     try testing.expect(sent.len >= 2 and sent[sent.len - 1].volume >= 48 and sent[sent.len - 1].volume <= 52);
-    ui.release(224, 494);
+    // A drag off the panel keeps it open; let go there, it closes.
+    ui.pointerMoved(327, 250);
+    try testing.expect(ui.panelOpen());
+    ui.release(327, 250);
+    try testing.expect(!ui.panelOpen());
+    // Onto the seek bar from the panel closes it too, and so does leaving the window.
+    ui.pointerMoved(406, 414);
+    ui.pointerMoved(300, 369);
+    ui.pointerMoved(239, 414);
+    try testing.expect(!ui.panelOpen());
+    ui.pointerMoved(406, 414);
+    ui.pointerLeft();
+    try testing.expect(!ui.panelOpen());
+    // The Sounds list or the Timer drawer closes it.
+    ui.pointerMoved(406, 414);
+    ui.showSheet(true);
+    try testing.expect(!ui.panelOpen());
+}
+
+test "the keyboard on the volume shows the panel" {
+    var ui = rainUi(.paused);
+    var buf: [8]link.Request = undefined;
+    ui.keyboard = true;
+    ui.setFocus(.volume);
+    try testing.expect(ui.panelOpen());
+    ui.key(.right, false);
+    try testing.expectEqualDeep(@as([]const link.Request, &.{.{ .volume = 50 }}), taken(&ui, &buf));
+    ui.setFocus(.none);
+    try testing.expect(!ui.panelOpen());
+}
+
+test "a click on the ring plays or pauses" {
+    var ui = rainUi(.paused);
+    var buf: [8]link.Request = undefined;
+    try testing.expectEqual(Cursor.pointer, ui.cursorAt(180, 168));
+    ui.press(180, 168);
+    ui.release(200, 200);
+    try testing.expectEqualDeep(@as([]const link.Request, &.{.{ .set_playing = true }}), taken(&ui, &buf));
+    // Slid off before letting go: nothing.
+    ui.press(180, 168);
+    ui.release(180, 420);
+    try testing.expectEqual(@as(usize, 0), taken(&ui, &buf).len);
+    // The square's corner isn't the ring; the Timer pill over its edge is the pill's.
+    try testing.expect(ui.hitAt(74, 22).eql(.none));
+    try testing.expect(ui.hitAt(pill_x + 4, pill_y + 30).eql(.timer));
+    // With the Sounds list or the Timer drawer open, a click on the ring only closes it.
+    for ([_]bool{ true, false }) |sheet| {
+        if (sheet) ui.showSheet(true) else ui.showDrawer(true);
+        _ = taken(&ui, &buf);
+        // Where the ring shows past the drawer and the list (the drawer covers 56 to 300).
+        ui.press(180, 40);
+        ui.release(180, 40);
+        try testing.expect(!ui.sheet_open and !ui.drawer_open);
+        for (taken(&ui, &buf)) |r| try testing.expect(r != .set_playing);
+    }
+    // Closed, the ring is the ring again: playing since the first click, it pauses.
+    ui.press(180, 40);
+    ui.release(180, 40);
+    try testing.expectEqualDeep(@as([]const link.Request, &.{.{ .set_playing = false }}), taken(&ui, &buf));
+    // With no sound, it does nothing and shows no hand.
+    var empty: Ui = .{};
+    try testing.expectEqual(Cursor.default, empty.cursorAt(180, 168));
+    empty.press(180, 168);
+    empty.release(180, 168);
+    try testing.expectEqual(@as(usize, 0), taken(&empty, &buf).len);
+}
+
+test "the wheel over the speaker turns the volume, 5% a notch, with the panel showing" {
+    var ui = rainUi(.paused);
+    var buf: [32]link.Request = undefined;
+    // On the speaker: a notch up is louder, two down quieter, and the panel opens.
+    ui.wheel(406, 414, -15, -120);
+    try testing.expect(ui.panelOpen());
+    ui.wheel(406, 414, 30, 240);
+    try testing.expectEqualDeep(@as([]const link.Request, &.{ .{ .volume = 50 }, .{ .volume = 40 } }), taken(&ui, &buf));
+    // A high-resolution wheel: four quarter notches make one.
+    for (0..3) |_| ui.wheel(406, 414, -3.75, -30);
+    try testing.expectEqual(@as(usize, 0), taken(&ui, &buf).len);
+    ui.wheel(406, 414, -3.75, -30);
+    try testing.expectEqualDeep(@as([]const link.Request, &.{.{ .volume = 45 }}), taken(&ui, &buf));
+    // A touchpad: 15 px a notch, the rest kept.
+    ui.wheel(406, 414, -10, 0);
+    try testing.expectEqual(@as(usize, 0), taken(&ui, &buf).len);
+    ui.wheel(406, 414, -10, 0);
+    try testing.expectEqualDeep(@as([]const link.Request, &.{.{ .volume = 50 }}), taken(&ui, &buf));
+    // Over the open panel too; over the ring not, and a part notch is forgotten there.
+    ui.wheel(300, 369, 15, 120);
+    try testing.expectEqualDeep(@as([]const link.Request, &.{.{ .volume = 45 }}), taken(&ui, &buf));
+    ui.wheel(406, 414, -60, -60);
+    ui.wheel(220, 150, -60, -60);
+    ui.wheel(406, 414, -60, -60);
+    try testing.expectEqual(@as(usize, 0), taken(&ui, &buf).len);
+    // It stops at the ends.
+    for (0..30) |_| ui.wheel(406, 414, -15, -120);
+    try testing.expectEqual(@as(u8, 100), ui.status.volume);
+    // With the Sounds list open, the speaker is behind it: the wheel does nothing there.
+    ui.status.volume = 45;
+    _ = taken(&ui, &buf);
+    ui.showSheet(true);
+    ui.wheel(406, 414, -15, -120);
+    try testing.expectEqual(@as(u8, 45), ui.status.volume);
 }
 
 test "keys" {
@@ -1267,17 +1655,17 @@ test "every control is reachable by tab" {
 test "sounds list" {
     var ui = rainUi(.paused);
     var buf: [8]link.Request = undefined;
-    ui.pointerMoved(300, 327);
-    ui.press(300, 327);
+    ui.pointerMoved(380, 327);
+    ui.press(380, 327);
     try testing.expect(ui.sheet_open);
     try testing.expectEqualDeep(@as([]const link.Request, &.{.list}), taken(&ui, &buf));
-    ui.release(300, 327);
+    ui.release(380, 327);
     ui.receive(link.ToWindow.decode("M\t7\t5100\t0\tOcean\t28813\t1\t" ++ rain).?);
     answer(&ui, .paused);
-    click(&ui, 56, 480);
+    click(&ui, 52, 414);
     try testing.expect(!ui.sheet_open);
     try testing.expectEqual(@as(usize, 0), taken(&ui, &buf).len);
-    click(&ui, 300, 327);
+    click(&ui, 380, 327);
     ui.receive(.{ .status = .{} }); // An old snapshot changes nothing.
     click(&ui, 120, 185);
     try testing.expectEqualDeep(@as([]const link.Request, &.{ .list, .{ .open = .{ .list = 7, .row = 0 } } }), taken(&ui, &buf));
@@ -1287,7 +1675,7 @@ test "sounds list" {
 test "a row pressed, then replaced by a new list before release, is no click" {
     var ui = rainUi(.paused);
     var buf: [8]link.Request = undefined;
-    click(&ui, 300, 327);
+    click(&ui, 380, 327);
     ui.receive(link.ToWindow.decode("M\t7\t5100\t0\tOcean\t28813\t0\t" ++ rain).?);
     _ = taken(&ui, &buf);
     ui.pointerMoved(120, 185);
@@ -1303,7 +1691,7 @@ test "a row pressed, then replaced by a new list before release, is no click" {
 
 test "old snapshots never undo a press" {
     var ui = rainUi(.paused);
-    click(&ui, 56, 480);
+    click(&ui, 52, 414);
     ui.receive(.{ .status = .{ .playback = .paused, .total = 28_813, .handled = 0 } });
     try testing.expect(ui.playing());
     answer(&ui, .paused);
@@ -1314,11 +1702,11 @@ test "play is off with no sound, and an unplayable row can't be opened" {
     var empty: Ui = .{};
     var buf: [8]link.Request = undefined;
     empty.receive(.{ .status = .{ .playback = .empty, .problem = .no_sounds } });
-    click(&empty, 56, 480);
+    click(&empty, 52, 414);
     try testing.expectEqual(@as(usize, 0), taken(&empty, &buf).len);
 
     var long = rainUi(.paused);
-    click(&long, 300, 327);
+    click(&long, 380, 327);
     long.receive(link.ToWindow.decode("M\t2\t1700\t0\tFocus sound 1\t28813\t1\tLong\t0\t0\tBroken download\t3400\t0\tFocus sound 2").?);
     click(&long, 120, 48.0 + 8.0 + 2.0 * 52.0 + 24.0);
     try testing.expectEqualDeep(@as([]const link.Request, &.{.list}), taken(&long, &buf));
@@ -1342,19 +1730,19 @@ test "the pill opens the drawer, and the drawer and the Sounds sheet never both 
     var ui = rainUi(.paused);
     var buf: [8]link.Request = undefined;
     // Level with "lull", at the top right.
-    try testing.expect(ui.hitAt(300, 33).eql(.timer));
-    try testing.expectEqual(Cursor.pointer, ui.cursorAt(300, 33));
-    click(&ui, 300, 33);
+    try testing.expect(ui.hitAt(380, 33).eql(.timer));
+    try testing.expectEqual(Cursor.pointer, ui.cursorAt(380, 33));
+    click(&ui, 380, 33);
     try testing.expect(ui.drawer_open);
     // Outside it, a press only closes it.
-    click(&ui, 56, 480);
+    click(&ui, 52, 414);
     try testing.expect(!ui.drawer_open);
     try testing.expectEqual(@as(usize, 0), taken(&ui, &buf).len);
     ui.key(.timer, false);
     try testing.expect(ui.drawer_open);
     ui.key(.escape, false);
     try testing.expect(!ui.drawer_open);
-    click(&ui, 300, 327);
+    click(&ui, 380, 327);
     try testing.expect(ui.sheet_open);
     ui.key(.timer, false);
     try testing.expect(ui.drawer_open and !ui.sheet_open);
@@ -1473,12 +1861,12 @@ test "a second of the timer redraws the pill, not the window" {
     next.phase = .rest;
     ui.receive(.{ .timer_state = .{ .on = next } });
     try testing.expect(ui.dirty);
-    var pixels: [360 * 540]u32 = undefined;
+    var pixels: [test_w * test_h]u32 = undefined;
     const fonts: Fonts = .{};
     var painter: canvas_mod.TestPainter = undefined;
     try painter.init(&fonts);
     defer painter.deinit();
-    const c: Canvas = .init(&pixels, 360, 540, .one, &painter.renderer);
+    const c: Canvas = .init(&pixels, test_w, test_h, .one, &painter.renderer);
     const area = ui.timerArea(&c);
     try testing.expect(area.x0 >= 230 and area.y1 <= 60);
 }
@@ -1499,28 +1887,28 @@ test "tab walks the drawer's fields and Plays in reading order" {
 fn shot(ui: *const Ui, name: []const u8, ring: []const u32) !void {
     const fonts_mod = @import("fonts.zig");
     const sys = @import("zui").os.sys;
-    var body: []const u8 = undefined;
-    const fonts = fonts_mod.load(&body);
-    const pixels = try testing.allocator.alloc(u32, 360 * 540);
+    var used: fonts_mod.Used = undefined;
+    const fonts = fonts_mod.load(&used);
+    const pixels = try testing.allocator.alloc(u32, test_w * test_h);
     defer testing.allocator.free(pixels);
     var painter: canvas_mod.TestPainter = undefined;
     try painter.init(&fonts);
     defer painter.deinit();
-    var c: Canvas = .init(pixels, 360, 540, .one, &painter.renderer);
+    var c: Canvas = .init(pixels, test_w, test_h, .one, &painter.renderer);
     ui.draw(&c, &fonts, ring, 300);
     // The ground shows where nothing is drawn, and the play button is the tone.
-    try testing.expectEqual(ground.pixel(), pixels[530 * 360 + 200]);
-    try testing.expectEqual((if (ui.hasSound()) ui.tone else track_colour).pixel(), pixels[480 * 360 + 40]);
+    try testing.expectEqual(ground.pixel(), pixels[460 * test_w + 200]);
+    try testing.expectEqual((if (ui.hasSound()) ui.tone else track_colour).pixel(), pixels[414 * test_w + 30]);
     const folder = std.mem.span(std.c.getenv("LULL_SHOTS") orelse return);
     var path_buf: [512]u8 = undefined;
     const path = try std.fmt.bufPrintSentinel(&path_buf, "{s}/{s}.ppm", .{ folder, name }, 0);
     const fd = try sys.open(path, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true, .CLOEXEC = true }, 0o644);
     defer sys.close(fd);
-    try sys.writeAll(fd, "P6\n360 540\n255\n");
-    var row: [360 * 3]u8 = undefined;
-    for (0..540) |y| {
-        for (0..360) |x| {
-            const p = pixels[y * 360 + x];
+    try sys.writeAll(fd, std.fmt.comptimePrint("P6\n{d} {d}\n255\n", .{ test_w, test_h }));
+    var row: [test_w * 3]u8 = undefined;
+    for (0..test_h) |y| {
+        for (0..test_w) |x| {
+            const p = pixels[y * test_w + x];
             row[x * 3] = @truncate(p >> 16);
             row[x * 3 + 1] = @truncate(p >> 8);
             row[x * 3 + 2] = @truncate(p);
@@ -1541,6 +1929,10 @@ test "draws every state" {
     ui.focus = .play;
     try shot(&ui, "playing-focus", ring);
     ui.focus = .none;
+    ui.keyboard = false;
+    ui.pointerMoved(406, 414);
+    try shot(&ui, "volume", ring);
+    ui.pointerLeft();
     ui.showSheet(true);
     ui.receive(link.ToWindow.decode("M\t7\t5100\t0\tOcean Waves\t28813\t1\t" ++ rain ++ "\t0\t0\tBroken download\t2400\t0\tBrown noise\t600\t0\tFan (deep)").?);
     ui.pointerMoved(120, 185);
@@ -1562,12 +1954,12 @@ test "draws every state" {
 
 test "the big digits draw at every scale" {
     const fonts_mod = @import("fonts.zig");
-    var body: []const u8 = undefined;
-    const fonts = fonts_mod.load(&body);
+    var used: fonts_mod.Used = undefined;
+    const fonts = fonts_mod.load(&used);
     var painter: canvas_mod.TestPainter = undefined;
     try painter.init(&fonts);
     defer painter.deinit();
-    const pixels = try testing.allocator.alloc(u32, 1080 * 1620);
+    const pixels = try testing.allocator.alloc(u32, test_w * 3 * test_h * 3);
     defer testing.allocator.free(pixels);
     const ring = try testing.allocator.alloc(u32, 300 * 300);
     defer testing.allocator.free(ring);
@@ -1576,8 +1968,8 @@ test "the big digits draw at every scale" {
     ui.receive(.{ .timer_state = .{ .on = focus_1500 } });
     ui.showDrawer(true);
     for ([_]f32{ 1, 2, 3 }) |scale| {
-        const w: usize = @intFromFloat(360 * scale);
-        const h: usize = @intFromFloat(540 * scale);
+        const w: usize = @intFromFloat(width * scale);
+        const h: usize = @intFromFloat(height * scale);
         var c: Canvas = .init(pixels[0 .. w * h], w, h, .{ .per120 = @intFromFloat(@round(scale * 120)) }, &painter.renderer);
         ui.draw(&c, &fonts, ring, 300);
         // Ink in the middle of the big time.
@@ -1591,12 +1983,162 @@ test "the big digits draw at every scale" {
     }
 }
 
+test "a slanted way from the speaker to anywhere on the slider keeps the panel open" {
+    var ui = rainUi(.playing);
+    ui.receive(.{ .status = .{ .playback = .playing, .seconds = 60, .total = 28_813, .volume = 45 } });
+    // From the speaker's middle and its four corners, to the slider's ends and middle, in 1 px and
+    // 12 px steps (a quick hand sends few events).
+    const starts = [_][2]f32{ .{ speaker_x + speaker_size / 2, row_mid }, .{ speaker_hit_x + 1, row_mid - hit / 2 + 1 }, .{ speaker_hit_x + 1, row_mid + hit / 2 - 1 }, .{ speaker_hit_x + speaker_hit_w - 1, row_mid - hit / 2 + 1 }, .{ speaker_hit_x + speaker_hit_w - 1, row_mid + hit / 2 - 1 } };
+    const ends = [_]f32{ panel_bar_left, (panel_bar_left + panel_bar_right) / 2, panel_bar_right };
+    for (starts) |from| for (ends) |to_x| for ([_]f32{ 1, 12 }) |step| {
+        ui.pointerLeft();
+        ui.pointerMoved(from[0], from[1]);
+        try testing.expect(ui.panelOpen());
+        const dx = to_x - from[0];
+        const dy = panel_mid - from[1];
+        const n: usize = @intFromFloat(@ceil(@sqrt(dx * dx + dy * dy) / step));
+        for (1..n + 1) |i| {
+            const t = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(n));
+            ui.pointerMoved(from[0] + dx * t, from[1] + dy * t);
+            try testing.expect(ui.panelOpen());
+            // On the way, the seek bar under the triangle doesn't light up.
+            try testing.expect(!ui.hover.eql(.seek));
+        }
+        try testing.expect(ui.hover.eql(.volume));
+        try testing.expect(ui.bridge == null);
+    };
+}
+
+test "leaving the speaker along the seek bar, or down, closes the panel" {
+    var ui = rainUi(.playing);
+    ui.receive(.{ .status = .{ .playback = .playing, .seconds = 60, .total = 28_813, .volume = 45 } });
+    for ([_][2]f32{ .{ -1, 0 }, .{ -1, 0.1 }, .{ 0, 1 }, .{ -1, 1 } }) |dir| {
+        ui.pointerLeft();
+        ui.pointerMoved(speaker_x + speaker_size / 2, row_mid);
+        try testing.expect(ui.panelOpen());
+        var x: f32 = speaker_x + speaker_size / 2;
+        var y: f32 = row_mid;
+        for (0..40) |_| {
+            x += dir[0] * 2;
+            y += dir[1] * 2;
+            ui.pointerMoved(x, y);
+        }
+        try testing.expect(!ui.panelOpen());
+        try testing.expect(ui.bridge == null);
+    }
+    // Along the seek bar, the bar is what the pointer is on.
+    ui.pointerLeft();
+    ui.pointerMoved(speaker_x + speaker_size / 2, row_mid);
+    ui.pointerMoved(speaker_hit_x - 20, row_mid);
+    try testing.expect(ui.hover.eql(.seek));
+}
+
+test "the speaker draws at every volume: a cross when off, then one, two and three waves" {
+    const fonts_mod = @import("fonts.zig");
+    var used: fonts_mod.Used = undefined;
+    const fonts = fonts_mod.load(&used);
+    var painter: canvas_mod.TestPainter = undefined;
+    try painter.init(&fonts);
+    defer painter.deinit();
+    const pixels = try testing.allocator.alloc(u32, test_w * 3 * test_h * 3);
+    defer testing.allocator.free(pixels);
+    const ring = try testing.allocator.alloc(u32, 300 * 300);
+    defer testing.allocator.free(ring);
+    @memset(ring, ground.pixel());
+    var ui = rainUi(.playing);
+    for ([_]f32{ 1, 2, 3 }) |scale| {
+        var last: usize = 0;
+        for ([_]u8{ 0, 20, 50, 100 }, 0..) |volume, i| {
+            ui.receive(.{ .status = .{ .playback = .playing, .seconds = 60, .total = 28_813, .volume = volume } });
+            const w: usize = @intFromFloat(width * scale);
+            const h: usize = @intFromFloat(height * scale);
+            var c: Canvas = .init(pixels[0 .. w * h], w, h, .{ .per120 = @intFromFloat(@round(scale * 120)) }, &painter.renderer);
+            ui.draw(&c, &fonts, ring, 300);
+            // Ink in the speaker's box: its body (left of 10 of 24), and what is right of it.
+            var body: usize = 0;
+            var right: usize = 0;
+            const x0: usize = @intFromFloat(speaker_x * scale);
+            const y0: usize = @intFromFloat((row_mid - speaker_size / 2) * scale);
+            const side: usize = @intFromFloat(speaker_size * scale);
+            for (y0..y0 + side) |y| for (x0..x0 + side) |x| {
+                if (pixels[y * w + x] == ground.pixel()) continue;
+                if (x - x0 < side * 10 / 24) body += 1 else right += 1;
+            };
+            try testing.expect(body > @as(usize, @intFromFloat(30 * scale * scale)));
+            try testing.expect(right > @as(usize, @intFromFloat(8 * scale * scale)));
+            // Each wave adds ink.
+            if (i >= 2) try testing.expect(right > last);
+            last = right;
+        }
+    }
+}
+
+test "the volume number sits centred on the slider line at every scale" {
+    const fonts_mod = @import("fonts.zig");
+    var used: fonts_mod.Used = undefined;
+    const fonts = fonts_mod.load(&used);
+    var painter: canvas_mod.TestPainter = undefined;
+    try painter.init(&fonts);
+    defer painter.deinit();
+    const pixels = try testing.allocator.alloc(u32, test_w * 3 * test_h * 3);
+    defer testing.allocator.free(pixels);
+    const ring = try testing.allocator.alloc(u32, 300 * 300);
+    defer testing.allocator.free(ring);
+    @memset(ring, ground.pixel());
+    var ui = rainUi(.playing);
+    for ([_]u8{ 5, 45, 100 }) |volume| {
+        ui.receive(.{ .status = .{ .playback = .playing, .seconds = 60, .total = 28_813, .volume = volume } });
+        ui.pointerMoved(speaker_x + speaker_size / 2, row_mid);
+        try testing.expect(ui.panelOpen());
+        for ([_]f32{ 1, 1.25, 2, 3 }) |scale| {
+            const w: usize = @intFromFloat(width * scale);
+            const h: usize = @intFromFloat(height * scale);
+            var c: Canvas = .init(pixels[0 .. w * h], w, h, .{ .per120 = @intFromFloat(@round(scale * 120)) }, &painter.renderer);
+            ui.draw(&c, &fonts, ring, 300);
+            // The rows the number inks, between the slider's end and the panel's right edge.
+            const x0: usize = @intFromFloat((panel_bar_right + 8) * scale);
+            const x1: usize = @intFromFloat((panel_x + panel_w - 4) * scale);
+            const y0: usize = @intFromFloat((panel_y + 2) * scale);
+            const y1: usize = @intFromFloat((panel_y + panel_h - 2) * scale);
+            var top: ?usize = null;
+            var bottom: usize = 0;
+            for (y0..y1) |y| for (x0..x1) |x| {
+                const p = pixels[y * w + x];
+                const g = panel_ground.pixel();
+                var diff: u32 = 0;
+                inline for (.{ 0, 8, 16 }) |shift| {
+                    const a: i32 = @intCast((p >> shift) & 0xff);
+                    const b: i32 = @intCast((g >> shift) & 0xff);
+                    diff += @abs(a - b);
+                }
+                if (diff > 24) {
+                    if (top == null) top = y;
+                    bottom = y + 1;
+                }
+            };
+            const middle = (@as(f32, @floatFromInt(top.?)) + @as(f32, @floatFromInt(bottom))) / 2;
+            // The track's rows near its right end (the knob's, at 100%; both centre on the line).
+            const tx: usize = @intFromFloat((panel_bar_right - 3) * scale);
+            var track_top: ?usize = null;
+            var track_bottom: usize = 0;
+            for (y0..y1) |y| if (pixels[y * w + tx] != panel_ground.pixel()) {
+                if (track_top == null) track_top = y;
+                track_bottom = y + 1;
+            };
+            const line = (@as(f32, @floatFromInt(track_top.?)) + @as(f32, @floatFromInt(track_bottom))) / 2;
+            // Exact when the two heights share their parity; else half a device pixel is the best there is.
+            try testing.expect(@abs(middle - line) <= 0.5);
+            try testing.expect(@abs(line - panel_mid * scale) <= 0.5);
+        }
+    }
+}
+
 test "fuzz: nothing the sound process sends can crash the window" {
     const fuzz = @import("zui").os.fuzz;
     const fonts_mod = @import("fonts.zig");
     var rng = fuzz.Rng.init(0x77696e64);
-    var body: []const u8 = undefined;
-    const fonts = fonts_mod.load(&body);
+    var used: fonts_mod.Used = undefined;
+    const fonts = fonts_mod.load(&used);
     var painter: canvas_mod.TestPainter = undefined;
     try painter.init(&fonts);
     defer painter.deinit();
@@ -1604,7 +2146,7 @@ test "fuzz: nothing the sound process sends can crash the window" {
     defer testing.allocator.free(ring);
     @memset(ring, ground.pixel());
     // Room for the window at 3x.
-    const pixels = try testing.allocator.alloc(u32, 1080 * 1620);
+    const pixels = try testing.allocator.alloc(u32, test_w * 3 * test_h * 3);
     defer testing.allocator.free(pixels);
     const samples = [_][]const u8{
         "S\t2\t0\t2846\t28813\t45\t3",
@@ -1641,7 +2183,7 @@ test "fuzz: nothing the sound process sends can crash the window" {
             0 => ui.pointerMoved(x, y),
             1 => ui.press(x, y),
             2 => ui.release(x, y),
-            3 => ui.wheel(x, y, @floatFromInt(@as(i32, @intCast(rng.below(400))) - 200)),
+            3 => ui.wheel(x, y, @floatFromInt(@as(i32, @intCast(rng.below(400))) - 200), if (rng.boolean()) @as(i32, @intCast(rng.below(481))) - 240 else 0),
             4 => ui.key(rng.pick(Key, &.{
                 .left,             .right,            .up,        .down,   .space, .enter, .escape,     .tab,   .backtab, .quit, .timer, .{ .digit = '0' },
                 .{ .digit = '7' }, .{ .digit = '9' }, .backspace, .delete, .home,  .end,   .select_all, .other,
@@ -1652,8 +2194,8 @@ test "fuzz: nothing the sound process sends can crash the window" {
         ui.outbox_len = 0;
         if (round % 97 == 0) {
             const scale = rng.pick(f32, &.{ 1, 1.25, 1.5, 2, 3 });
-            const w: usize = @intFromFloat(@round(360 * scale));
-            const h: usize = @intFromFloat(@round(540 * scale));
+            const w: usize = @intFromFloat(@round(width * scale));
+            const h: usize = @intFromFloat(@round(height * scale));
             var c: Canvas = .init(pixels[0 .. w * h], w, h, .{ .per120 = @intFromFloat(@round(scale * 120)) }, &painter.renderer);
             ui.draw(&c, &fonts, ring, 300);
         }

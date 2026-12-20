@@ -131,8 +131,8 @@ class Desk:
         return self.frames(1)[-1]
 
 
-def find_window(rgb, ground=(9, 13, 10), width=360, height=540):
-    """The top-left corner of lull's window: the first 360x540 box whose corners are its ground."""
+def find_window(rgb, ground=(9, 13, 10)):
+    """The top-left corner of lull's window: the first pixel of its ground."""
     mask = np.all(rgb == ground, axis=2)
     ys, xs = np.nonzero(mask)
     if len(xs) == 0:

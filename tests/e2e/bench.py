@@ -19,7 +19,7 @@ if not os.path.isdir("/sandbox/run") or os.path.exists("/dev/snd"):
 
 BUILDS = [arg.split("=", 1) for arg in sys.argv[1:]]
 WORK = pathlib.Path("/out/work")
-RAIN = next(pathlib.Path("/sandbox/home/Music").glob("*.opus"))
+RAIN = next(pathlib.Path("/sandbox/home/Music/lull").glob("*.opus"))
 ROUNDS = 3
 PLAY_SECONDS = 30
 PAUSE_SECONDS = 15
@@ -61,8 +61,8 @@ def wait_for(log, text, seconds=10):
 def one(name, binary, index):
     home = WORK / f"{name}-{index}"
     (home / "state").mkdir(parents=True)
-    (home / "Music").mkdir()
-    os.link(LOCAL_RAIN, home / "Music/rain.opus")
+    (home / "Music" / "lull").mkdir(parents=True)
+    os.link(LOCAL_RAIN, home / "Music/lull/rain.opus")
     log = WORK / f"{name}-{index}.log"
     env = {**os.environ, "HOME": str(home), "XDG_STATE_HOME": str(home / "state")}
     began = time.monotonic()

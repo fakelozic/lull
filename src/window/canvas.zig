@@ -69,19 +69,22 @@ fn byte(v: f32) u8 {
 /// A rectangle in device pixels, end exclusive.
 pub const Rect = draw.DeviceRect;
 
-/// The fonts the window uses, by their place in `Fonts` (see fonts.zig).
-pub const Face = enum(u8) { display, body, mono, digits };
+/// The fonts the window uses, by their place in `Fonts` (see fonts.zig): Barlow Condensed for the
+/// title, Inter for words, Inter again for numbers that change (`figures`), Inter Bold for the
+/// timer's clock.
+pub const Face = enum(u8) { display, body, figures, clock };
 
 /// The window's faces, in `Face` order.
 pub const Fonts = ztext.Fonts;
 
 fn style(face: Face, size: f32, spacing: f32) ztext.Style {
-    // The timer's digits are all one width in the font itself; mono is monospaced.
-    return .{ .face = @backingInt(face), .size = size, .spacing = spacing };
+    // Numbers that change keep every digit one width, so they don't shift as they count.
+    return .{ .face = @backingInt(face), .size = size, .spacing = spacing, .tabular = face == .figures or face == .clock };
 }
 
 /// The most corners one `path` call takes, over all its shapes.
-const most_points = 64;
+/// The speaker at full volume is the most: its body (30) and three waves (34 each), 132.
+const most_points = 160;
 
 pub const Canvas = struct {
     inner: draw.Canvas,
@@ -162,6 +165,11 @@ pub const Canvas = struct {
     /// How wide `words` are, in logical pixels.
     pub fn measure(fonts: *const Fonts, face: Face, size: f32, spacing: f32, words: []const u8) f32 {
         return ztext.measure(fonts, style(face, size, spacing), words);
+    }
+
+    /// From the top of the line box to the baseline.
+    pub fn ascent(fonts: *const Fonts, face: Face, size: f32) f32 {
+        return fonts.get(@backingInt(face)).ascent(size);
     }
 
     /// The font's line box height, as Slint sizes a Text element.

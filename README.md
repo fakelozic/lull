@@ -25,7 +25,7 @@ A rebuild does not update the installed copy: run the installer again, then quit
 
 ```sh
 zig build -Doptimize=safe
-zig-out/bin/lull                 # opens the window: the last sound, or the first .opus in ~/Music, paused
+zig-out/bin/lull                 # opens the window: the last sound, or the first .opus in ~/Music/lull, paused
 zig-out/bin/lull --at 47:26      # opens at that time
 zig-out/bin/lull --play          # starts playing straight away
 zig-out/bin/lull path/to/a.opus  # opens that file
@@ -45,8 +45,14 @@ zig-out/bin/lull --focus 30/5    # starts a 30 minute focus with a 5 minute brea
 | Escape | Close the Sounds list or the Timer drawer, or cancel a drag |
 | Ctrl+Q (also q or Ctrl+C in a terminal) | Fade out, remember the place, quit |
 
+lull plays the `.opus` files in `~/Music/lull`, and nothing else in `~/Music`. Click the ring to play or pause (with the Sounds list or the Timer drawer open, a click there closes it instead).
+
+The play button and the seek bar share one row, with the speaker at its end. Point at the speaker and the volume slider opens above it; it stays open while the pointer is on the speaker, the slider, or on its way from one to the other. The mouse wheel over the speaker opens it too and turns the volume up or down, 5% a notch.
+
+The title and the name are Barlow Condensed (bundled). Everything else is Inter from your system, with even-width digits so the times don't shift as they count. Without Inter, lull uses Noto Sans or DejaVu Sans.
+
 Closing the window keeps it in the tray, playing or paused. So does closing the terminal it was started from.
-Running `lull` again brings it back (`--play`, `--at`, `--timer`, `--focus` and a file in ~/Music pass through). It always starts paused.
+Running `lull` again brings it back (`--play`, `--at`, `--timer`, `--focus` and a file in ~/Music/lull pass through). It always starts paused.
 
 | Tray | Does |
 |---|---|
@@ -90,4 +96,4 @@ LULL_SCREEN=3840x2160 scripts/window-stress.sh 60 scale_3 # the window at 3x on 
 
 ## License
 Free software: [GPL-3.0-only](LICENSE). Copyright (C) 2026 fakelozic. It comes with no warranty.
-The bundled fonts are under the SIL Open Font License 1.1: see [assets/LICENSES.txt](assets/LICENSES.txt) and, for the timer's digits, [assets/LICENSE-digits.txt](assets/LICENSE-digits.txt).
+The bundled font, Barlow Condensed, is under the SIL Open Font License 1.1: see [assets/LICENSES.txt](assets/LICENSES.txt).

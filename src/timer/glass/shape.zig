@@ -4,7 +4,7 @@ const std = @import("std");
 
 /// The glass's size, in logical pixels. The width leaves the same room beside `MM:SS` as above and
 /// below it, and still fits `120:00`.
-pub const width: i32 = 108;
+pub const width: i32 = 104;
 pub const height: i32 = 42;
 /// The corner radius, in logical pixels.
 pub const radius: f32 = 9.0;

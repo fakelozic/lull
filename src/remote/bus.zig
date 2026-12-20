@@ -463,8 +463,8 @@ fn playerCall(bus: *Bus, m: *const wire.Message) wire.Error!void {
         const uri = try r.string();
         var path_buf: [4096]u8 = undefined;
         var file: sys.Path = .{};
-        const path = fileOf(uri, &path_buf) orelse return c.fail(m, err_access_denied, "only sounds inside ~/Music");
-        if (!mod.insideMusic(path, bus.remote.music.slice(), &file)) return c.fail(m, err_access_denied, "only sounds inside ~/Music");
+        const path = fileOf(uri, &path_buf) orelse return c.fail(m, err_access_denied, "only sounds inside ~/Music/lull");
+        if (!mod.insideMusic(path, bus.remote.music.slice(), &file)) return c.fail(m, err_access_denied, "only sounds inside ~/Music/lull");
         bus.ask(.{ .open = file });
     } else return c.fail(m, err_unknown_method, "no such method");
     c.replyEmpty(m);
@@ -605,7 +605,7 @@ fn controlCall(bus: *Bus, m: *const wire.Message) wire.Error!void {
     }
     if (file.len > 0) {
         var path: sys.Path = .{};
-        if (!mod.insideMusic(file, bus.remote.music.slice(), &path)) return c.fail(m, err_access_denied, "only sounds inside ~/Music");
+        if (!mod.insideMusic(file, bus.remote.music.slice(), &path)) return c.fail(m, err_access_denied, "only sounds inside ~/Music/lull");
         launch.file = path;
     }
     // The answer is main's, once it has really taken the launch (see `answerLaunches`). Told no,

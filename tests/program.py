@@ -30,11 +30,11 @@ class Sandbox:
     def __init__(self, name, with_track=True):
         self.root = WORK / name
         shutil.rmtree(self.root, ignore_errors=True)
-        for folder in ("home/Music", "run", "state"):
+        for folder in ("home/Music/lull", "run", "state"):
             (self.root / folder).mkdir(parents=True)
         (self.root / "run").chmod(0o700)
         if with_track:
-            shutil.copy(FIXTURE, self.root / "home/Music/noise.opus")
+            shutil.copy(FIXTURE, self.root / "home/Music/lull/noise.opus")
 
     def env(self):
         return {
@@ -233,7 +233,7 @@ def the_log_says_what_ran_and_what_stopped_it():
         raise AssertionError(f"no {event}")
 
     assert "version=" in detail("app.start")
-    assert detail("track.loaded").startswith("path=~/Music/"), "the home folder must be hidden"
+    assert detail("track.loaded").startswith("path=~/Music/lull/"), "the home folder must be hidden"
     assert "SIGTERM" in detail("shutdown.start")
     detail("shutdown.done")
 
@@ -331,7 +331,7 @@ def a_failed_last_save_is_an_error():
 @test
 def any_file_name_keeps_the_log_valid():
     sandbox = Sandbox("odd-name", with_track=False)
-    odd = os.path.join(os.fsencode(sandbox.root / "home/Music"), b"\xff rain \xe2\x82.opus")
+    odd = os.path.join(os.fsencode(sandbox.root / "home/Music/lull"), b"\xff rain \xe2\x82.opus")
     shutil.copy(FIXTURE, odd)
     app = sandbox.start()
     app.expect("app.ready")

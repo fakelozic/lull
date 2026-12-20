@@ -65,9 +65,9 @@ pub fn run(still: bool, asked: ?u64) !void {
     const started = sys.monoNs();
     window = .{ .still = still, .asked = asked, .ring = undefined, .fonts = undefined, .cache = undefined, .renderer = undefined, .display = undefined, .toplevel = undefined, .seat = undefined };
     const w = &window;
-    var body: []const u8 = undefined;
-    w.fonts = fonts_mod.load(&body);
-    log.notef("window.fonts", "body={s}", .{body});
+    var used: fonts_mod.Used = undefined;
+    w.fonts = fonts_mod.load(&used);
+    log.notef("window.fonts", "body={s} clock={s}", .{ used.body, used.clock });
     w.cache = try .init(std.heap.c_allocator, .{});
     defer w.cache.deinit();
     w.renderer = .{ .fonts = &w.fonts, .cache = &w.cache };
@@ -331,7 +331,7 @@ const Window = struct {
         for (f.buttons()) |b| if (b.code == left_button) {
             if (b.pressed) self.ui.press(x, y) else self.ui.release(x, y);
         };
-        if (f.scroll.dy != 0) self.ui.wheel(x, y, f.scroll.dy);
+        if (f.scroll.dy != 0 or f.scroll.steps120[1] != 0) self.ui.wheel(x, y, f.scroll.dy, f.scroll.steps120[1]);
         self.setCursor();
     }
 

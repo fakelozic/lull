@@ -102,7 +102,7 @@ def focus_window(d):
     """Clicks the window and waits until lull knows it has focus: a busy machine can take a moment."""
     found = desk.find_window(d.shot())
     if found:
-        d.click(found[0] + 200, found[1] + 250)
+        d.click(found[0] + 120, found[1] + 340)  # on nothing (the ring plays or pauses)
         wait_for(focused, 5)
     return found
 
@@ -205,13 +205,13 @@ def main():
     check("Volume clamps at 100%", prop("Volume") == 1.0)
     check("and announces the change", any("Volume" in change for change in changes))
     set_prop("Volume", GLib.Variant("d", 0.45))
-    for uri in ("file:///etc/passwd", "file:///sandbox/home/Music/../../../etc/passwd", "http://example.invalid/a.opus"):
+    for uri in ("file:///etc/passwd", "file:///sandbox/home/Music/lull/../../../../etc/passwd", "http://example.invalid/a.opus"):
         try:
             method("OpenUri", GLib.Variant("(s)", (uri,)))
             refused = False
         except GLib.Error as error:
             refused = "AccessDenied" in str(error)
-        check("OpenUri refuses anything outside ~/Music", refused, uri)
+        check("OpenUri refuses anything outside ~/Music/lull", refused, uri)
     check("still playing after all that", prop("PlaybackStatus") == "Playing")
 
     # Closing to the tray leaves the sound alone.
@@ -243,7 +243,7 @@ def main():
     check("a second launch passes --play and --at",
           wait_for(lambda: prop("PlaybackStatus") == "Playing" and abs(prop("Position") - 3_601_000_000) < 4_000_000, 5))
     refused = subprocess.run([LULL, "/lull/tests/fixtures/noise.opus"], capture_output=True, text=True, timeout=8)
-    check("a second launch can't open files outside ~/Music", refused.returncode == 2 and "~/Music" in refused.stderr,
+    check("a second launch can't open files outside ~/Music/lull", refused.returncode == 2 and "~/Music/lull" in refused.stderr,
           f"exit {refused.returncode}: {refused.stderr.strip()[:80]}")
 
     # A flood from another program.
@@ -371,7 +371,7 @@ def main():
     method("Event", GLib.Variant("(isvu)", (labels.get("Quit", 4), "clicked", GLib.Variant("s", ""), 0)),
            "com.canonical.dbusmenu", "/MenuBar", item_of(menu_run.pid))
     check("Quit in the menu works", ended(menu_run) == 0)
-    errors = [e for e in log_events() if e["level"] == "error" and "~/Music" not in e["detail"]]
+    errors = [e for e in log_events() if e["level"] == "error" and "~/Music/lull" not in e["detail"]]
     check("nothing went wrong in the log", not errors, str([(e["event"], e["detail"]) for e in errors][:4]))
     widget.terminate()
     kded.terminate()

@@ -124,7 +124,7 @@ fn lockOrHandOver(options: config.Options, paths: *const config.Paths) why.Error
                 log.note("app.handed_over", "lull was running, so it took this launch");
                 return null;
             },
-            .refused => return why.fail(.usage, "lull is running, and from outside it only opens sounds inside ~/Music. Quit it first", .{}),
+            .refused => return why.fail(.usage, "lull is running, and from outside it only opens sounds inside ~/Music/lull. Quit it first", .{}),
             .not_ready => {
                 if (sys.monoNs() >= deadline) {
                     why.Why.last = saved;
@@ -226,7 +226,7 @@ fn openFirst(options: config.Options, paths: *const config.Paths, saved: *const 
     const same = saved.hasTrack() and std.mem.eql(u8, saved.track.slice(), chosen.slice());
     const went_missing = options.file == null and saved.hasTrack() and !same;
     const start = if (options.at) |seconds| seconds * rate else if (same) saved.position else 0;
-    // A path given on the command line, then or last time, may be anywhere. One we found must really be in ~/Music.
+    // A path given on the command line, then or last time, may be anywhere. One we found must really be in ~/Music/lull.
     const chosen_by_person = options.file != null or same;
     const opened = Opened.open(chosen.slice(), start, saved.volume, if (chosen_by_person) null else paths.music.slice()) catch |e| {
         if (!can_be_empty) return e;

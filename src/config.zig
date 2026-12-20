@@ -11,7 +11,7 @@ const plan = @import("timer/plan.zig");
 pub const usage =
     \\lull: a small player for focus sounds
     \\
-    \\  lull                 open the window with the last sound, or the first .opus in ~/Music, paused
+    \\  lull                 open the window with the last sound, or the first .opus in ~/Music/lull, paused
     \\  lull FILE            open this Opus file
     \\  lull --at 47:26      open at this time
     \\  lull --play          start playing straight away
@@ -162,7 +162,7 @@ pub const Paths = struct {
         return .{
             .home = sys.Path.from(home) catch return tooLong(),
             .logs = sys.Path.join(&.{ state.slice(), "logs" }) catch return tooLong(),
-            .music = sys.Path.join(&.{ home, "Music" }) catch return tooLong(),
+            .music = sys.Path.join(&.{ home, "Music", "lull" }) catch return tooLong(),
             .state = state,
             .runtime = runtime,
             .token = token,

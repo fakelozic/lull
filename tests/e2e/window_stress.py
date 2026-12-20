@@ -26,7 +26,7 @@ LULL = "/lull/zig-out/bin/lull"
 OUT = pathlib.Path("/out")
 WORK = pathlib.Path("/tmp/stress")
 FIXTURE = pathlib.Path("/lull/tests/fixtures/noise.opus")
-RAIN = next(pathlib.Path("/sandbox/home/Music").glob("*.opus"))
+RAIN = next(pathlib.Path("/sandbox/home/Music/lull").glob("*.opus"))
 SOAK = int(sys.argv[1]) if len(sys.argv) > 1 else 120
 ONLY = sys.argv[2].split(",") if len(sys.argv) > 2 else None
 BASE = dict(os.environ)
@@ -64,11 +64,12 @@ class Run:
         home = WORK / f"home-{name}"
         (home / "state").mkdir(parents=True, exist_ok=True)
         if music:
-            (home / "Music").symlink_to(music)
-        else:
             (home / "Music").mkdir()
+            (home / "Music" / "lull").symlink_to(music)
+        else:
+            (home / "Music" / "lull").mkdir(parents=True)
             # A copy: a link out of the music folder is refused, and then nothing would play.
-            (home / "Music" / "Rain on Window with Thunder (8h).opus").write_bytes(FIXTURE.read_bytes())
+            (home / "Music" / "lull" / "Rain on Window with Thunder (8h).opus").write_bytes(FIXTURE.read_bytes())
         self.env = {**BASE, "HOME": str(home), "XDG_STATE_HOME": str(home / "state"), **(env or {})}
         self.log = OUT / f"stress-{name}.log"
         self.peak = [0.0, 0.0, 0.0]
@@ -191,24 +192,30 @@ def input_storm():
     run = Run("input-storm", "--play")
     run.wait_for("window.opened")
     run.find()
-    run.click(200, 250)
+    run.click(120, 340)  # focus, on nothing (the ring plays or pauses)
     time.sleep(1)
     fds, threads = run.open_files(), run.threads()
     end = time.monotonic() + 60
     while time.monotonic() < end:
         choice = random.random()
         if choice < 0.2:
-            run.click(56, 480)
+            run.click(52, 414)
         elif choice < 0.35:
-            run.click(random.randint(24, 336), 393)
+            run.click(random.randint(98, 380), 414)
         elif choice < 0.5:
-            d.move(*run.xy(112, 494))
-            d.button(True)
-            for x in range(112, 336, 12):
-                d.move(*run.xy(x, 494))
-            d.button(False)
+            # The speaker opens the volume panel: a drag along its slider, or the wheel on the speaker.
+            d.move(*run.xy(406, 414))
+            time.sleep(0.05)
+            if random.random() < 0.5:
+                d.move(*run.xy(276, 369))
+                d.button(True)
+                for x in range(276, 380, 12):
+                    d.move(*run.xy(x, 369))
+                d.button(False)
+            else:
+                d.wheel(random.choice([-3, -1, 1, 2]))
         elif choice < 0.6:
-            run.click(300, 327)
+            run.click(380, 327)
             d.key(1)
         else:
             d.move(*run.xy(180, 160))
@@ -247,11 +254,11 @@ def timer_storm():
     while time.monotonic() < end:
         choice = random.random()
         if choice < 0.15:
-            run.click(random.randint(260, 336), 25)
+            run.click(random.randint(330, 420), 25)
         elif choice < 0.55:
-            run.click(random.randint(24, 336), random.randint(60, 300))
+            run.click(random.randint(24, 416), random.randint(60, 300))
         elif choice < 0.6:
-            run.click(56, 480)
+            run.click(52, 414)
         else:
             d.key(random.choice(keys))
     time.sleep(2)
@@ -271,7 +278,7 @@ def huge_folder():
     run.wait_for("window.opened")
     run.find()
     for _ in range(12):
-        run.click(300, 327, 2.0)
+        run.click(380, 327, 2.0)
         d.key(108)
         d.key(1)
         time.sleep(0.3)
@@ -289,7 +296,7 @@ def sound_switches():
     fds = run.open_files()
     current = 0
     for index in range(60):
-        run.click(300, 327, 0.3)
+        run.click(380, 327, 0.3)
         # The list opens with the first row in focus, as in the Rust version: step down to the next sound.
         current = (current + 1) % 3
         for _ in range(current):
@@ -312,14 +319,14 @@ def many_scripts():
     run = Run("every-writing-system", music=music)
     run.wait_for("window.opened")
     run.find()
-    run.click(300, 327, 2)
-    desk.save_png(d.shot()[run.at[1]:run.at[1] + 540, run.at[0]:run.at[0] + 360], OUT / "every-writing-system.png")
+    run.click(380, 327, 2)
+    desk.save_png(d.shot()[run.at[1]:run.at[1] + 470, run.at[0]:run.at[0] + 440], OUT / "every-writing-system.png")
     for _ in range(len(samples)):
         d.key(108)
         time.sleep(0.2)
     d.key(28)
     time.sleep(2)
-    desk.save_png(d.shot()[run.at[1]:run.at[1] + 540, run.at[0]:run.at[0] + 360], OUT / "every-writing-system-chosen.png")
+    desk.save_png(d.shot()[run.at[1]:run.at[1] + 470, run.at[0]:run.at[0] + 440], OUT / "every-writing-system-chosen.png")
     run.finish(playing=False)
 
 
@@ -333,7 +340,7 @@ def enormous_folder():
     run = Run("150000-sounds", music=music)
     run.wait_for("app.ready", 40)
     run.find()
-    run.click(300, 327, 8)
+    run.click(380, 327, 8)
     run.finish(playing=False)
 
 
@@ -353,7 +360,7 @@ def hostile_list():
     run.wait_for("window.opened")
     run.find()
     for _ in range(len(list(music.iterdir()))):
-        run.click(300, 327, 0.5)
+        run.click(380, 327, 0.5)
         d.key(108)
         d.key(28)
         time.sleep(1.5)
@@ -405,11 +412,11 @@ def scales():
         found = run.find()
         time.sleep(2)
         if found:
-            w, h = round(360 * scale), round(540 * scale)
+            w, h = round(440 * scale), round(470 * scale)
             desk.save_png(d.shot()[run.at[1]:run.at[1] + h, run.at[0]:run.at[0] + w], OUT / f"scale-{label}.png")
-        run.click(300, 327, 2)
-        run.click(56, 480, 2)
-        run.click(56, 480, 3)
+        run.click(380, 327, 2)
+        run.click(52, 414, 2)
+        run.click(52, 414, 3)
         run.finish(need={"user.pause": 1})
     apply_scale(1.0)
 
@@ -427,7 +434,7 @@ def scale_3():
     found = run.find()
     time.sleep(2)
     if found:
-        desk.save_png(d.shot()[run.at[1]:run.at[1] + 1620, run.at[0]:run.at[0] + 1080], OUT / "scale-3.png")
+        desk.save_png(d.shot()[run.at[1]:run.at[1] + 1410, run.at[0]:run.at[0] + 1320], OUT / "scale-3.png")
 
     def lift():
         try:

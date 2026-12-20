@@ -3,7 +3,7 @@
 //!
 //! Main never waits for the bus. It leaves a snapshot and a nudge, and this module's thread does the
 //! talking. What comes in becomes an `Ask` in main's bounded mailbox. The bus is open to the user's
-//! own programs, so every argument is bounded here and paths must be inside ~/Music (docs/api.md).
+//! own programs, so every argument is bounded here and paths must be inside ~/Music/lull (docs/api.md).
 
 const std = @import("std");
 const sys = @import("zui").os.sys;
@@ -56,7 +56,7 @@ pub const Launch = struct {
     play: bool = false,
     /// `--at`, in seconds.
     at: ?u64 = null,
-    /// A file, inside ~/Music.
+    /// A file, inside ~/Music/lull.
     file: ?sys.Path = null,
     /// `--timer`: open at the Timer drawer.
     timer: bool = false,
@@ -83,7 +83,7 @@ pub const Ask = union(enum) {
     show_or_hide: Token,
     /// A second launch: show, and do what its arguments said.
     launch: Launch,
-    /// Open this file, already checked to be in ~/Music, and play it.
+    /// Open this file, already checked to be in ~/Music/lull, and play it.
     open: sys.Path,
     /// Fade out and quit.
     quit,

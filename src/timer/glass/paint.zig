@@ -9,6 +9,7 @@ const zui = @import("zui");
 const draw = zui.draw;
 const ztext = zui.text;
 const shape = @import("shape.zig");
+const bold_sans = @import("../../window/fonts.zig").bold_sans;
 const palette_mod = @import("palette.zig");
 const Look = @import("../theme.zig").Look;
 const Phase = @import("../timer.zig").Phase;
@@ -23,12 +24,9 @@ const baseline: f32 = 28.3;
 pub const scale_one: u32 = 120;
 /// No real scale is outside a half to four. It bounds the bitmap's size.
 pub const most_scale: u32 = 480;
-/// The digits' em size, in logical pixels.
+/// The digits' em size, in logical pixels. Inter's digits at 20 are as tall as the JetBrains Mono
+/// digits the glass had (both 0.73 em).
 const digit_size: f32 = 20.0;
-/// Every character is this much of an em wide, so the time never shifts as it counts.
-const advance_per_em: f32 = 0.6;
-/// `ab_glyph` sizes a font by ascent to descent; the Rust glass asks for 1.32 em of it.
-const line_per_em: f32 = 1.32;
 /// How far the outline reaches past the smoked digits, in logical pixels.
 const outline_reach: f32 = 1.0;
 
@@ -83,27 +81,32 @@ pub const Painter = struct {
     fonts: ztext.Fonts,
     cache: ztext.GlyphCache,
     renderer: ztext.Renderer,
-    /// zui's em size that gives the Rust glass's digits.
-    size: f32,
+    /// The system's file, mapped while the glass is up; null for the built-in stand-in.
+    mapped: ?ztext.system.Mapped,
 
-    /// In place: the renderer points at the fonts and cache inside it.
+    /// In place: the renderer points at the fonts and cache inside it. The system's bold sans
+    /// (Inter Bold, as the window's timer), else its regular one, else the built-in Barlow.
     pub fn init(p: *Painter, gpa: std.mem.Allocator) error{OutOfMemory}!void {
         p.fonts = .{};
-        const id = p.fonts.add(@embedFile("digits.ttf")) catch unreachable;
+        const found = ztext.system.first(&bold_sans) orelse ztext.system.first(&ztext.system.sans);
+        p.mapped = if (found) |f| f.mapped else null;
+        errdefer if (p.mapped) |m| m.unmap();
+        // `first` only gives files that parse, and Barlow's test loads it.
+        const id = p.fonts.add(if (found) |f| f.mapped.data else @embedFile("barlow.ttf")) catch unreachable;
         std.debug.assert(id == 0);
         // Small glyphs only: a few kB of coverage, and a small table.
         p.cache = try .init(gpa, .{ .slots = 64, .bytes = 64 << 10, .max_side = 256 });
         p.renderer = .{ .fonts = &p.fonts, .cache = &p.cache };
-        const font = p.fonts.get(0).font;
-        // ab_glyph's scale is the requested height over the font's ascent to descent; zui's is
-        // the em over units per em.
-        p.size = digit_size * line_per_em * font.units_per_em / (font.ascender - font.descender);
     }
 
     pub fn deinit(p: *Painter) void {
         p.cache.deinit();
+        if (p.mapped) |m| m.unmap();
     }
 };
+
+/// The digits' style: every digit one width, so the time never shifts as it counts.
+const digit_style: ztext.Style = .{ .face = 0, .size = digit_size, .tabular = true };
 
 /// Premultiplied ARGB, as Wayland wants it, over all of `canvas`, which is the face's size at its
 /// scale.
@@ -122,7 +125,7 @@ pub fn paint(face: *const Face, painter: *Painter, canvas: *draw.Canvas) void {
 
     // Places in device pixels, as the Rust glass rounds them, then back to logical for zui.
     const text = face.text();
-    const group = square + space + @as(f32, @floatFromInt(text.len)) * digit_size * advance_per_em;
+    const group = square + space + ztext.measure(&painter.fonts, digit_style, text);
     const square_left = @round((@as(f32, shape.width) - group) / 2 * scale);
     const text_x = @round(square_left + (square + space) * scale);
     const text_y = @round(baseline * scale);
@@ -144,20 +147,18 @@ pub fn paint(face: *const Face, painter: *Painter, canvas: *draw.Canvas) void {
     digits(painter, canvas, text, text_x / scale, text_y / scale, colour(colours.text));
 }
 
-/// Each character on its own, `advance_per_em` apart, so the time never shifts as it counts.
+/// The time as one run, its digits tabular.
 fn digits(painter: *Painter, canvas: *draw.Canvas, text: []const u8, x: f32, baseline_y: f32, color: draw.Color) void {
-    const step = digit_size * advance_per_em;
-    for (text, 0..) |_, i| {
-        const run: draw.list.Text = .{
-            .bounds = .{ .x = 0, .y = 0, .w = @floatFromInt(shape.width), .h = @floatFromInt(shape.height) },
-            .x = x + @as(f32, @floatFromInt(i)) * step,
-            .baseline = baseline_y,
-            .face = 0,
-            .size = painter.size,
-            .color = color,
-        };
-        painter.renderer.drawRun(canvas, &run, text[i..][0..1]);
-    }
+    const run: draw.list.Text = .{
+        .bounds = .{ .x = 0, .y = 0, .w = @floatFromInt(shape.width), .h = @floatFromInt(shape.height) },
+        .x = x,
+        .baseline = baseline_y,
+        .face = 0,
+        .size = digit_style.size,
+        .tabular = true,
+        .color = color,
+    };
+    painter.renderer.drawRun(canvas, &run, text);
 }
 
 fn colour(c: Colour) draw.Color {

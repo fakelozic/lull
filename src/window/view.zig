@@ -28,7 +28,7 @@ pub fn lines(status: link.Status, name: []const u8, buf: []u8) Lines {
         .no_server => "Can't reach the speakers. Retrying",
         .unreadable => "Can't play this file. Pick another",
         .missing => "Last sound is gone. Opened this one",
-        .no_sounds => "Add .opus files to ~/Music",
+        .no_sounds => "Add .opus files to ~/Music/lull",
     };
     return .{ .heading = heading, .detail = problem orelse split.detail, .alert = problem != null };
 }

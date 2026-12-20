@@ -26,7 +26,7 @@ exec prlimit --core=1:1 -- bwrap --die-with-parent --unshare-all --new-session \
   --proc /proc --dev /dev --tmpfs /tmp --tmpfs /run --tmpfs /var \
   --dev-bind /dev/dri/renderD128 /dev/dri/renderD128 $gpu --ro-bind /sys /sys \
   --dir /sandbox --perms 0700 --dir /sandbox/run --dir /sandbox/home --dir /sandbox/state \
-  --ro-bind "$HOME/Music" /sandbox/home/Music --ro-bind "$root" /lull --bind "$out" /out \
+  --ro-bind "$HOME/Music/lull" /sandbox/home/Music/lull --ro-bind "$root" /lull --bind "$out" /out \
   --clearenv --setenv KDE_DEBUG 1 --setenv PATH /usr/bin --setenv LANG C.UTF-8 --setenv HOME /sandbox/home \
   --setenv XDG_RUNTIME_DIR /sandbox/run --setenv XDG_STATE_HOME /sandbox/state --setenv XDG_CURRENT_DESKTOP KDE \
   --chdir /sandbox /bin/sh /lull/scripts/glass-sandbox-init.sh /usr/bin/python3 "/lull/tests/e2e/$test" "$@"

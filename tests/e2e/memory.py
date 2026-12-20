@@ -83,7 +83,7 @@ def raw_calls(count):
         ("/org/mpris/MediaPlayer2", t.PLAYER, "Seek", V("(x)", (2 ** 63 - 1,))),
         ("/org/mpris/MediaPlayer2", t.PLAYER, "SetPosition", V("(ox)", ("/local/lull/track/1", 2 ** 62))),
         ("/org/mpris/MediaPlayer2", t.PLAYER, "OpenUri", V("(s)", ("file:///" + "a/" * 2000,))),
-        ("/org/mpris/MediaPlayer2", t.PLAYER, "OpenUri", V("(s)", ("file:///sandbox/home/Music/%00x.opus",))),
+        ("/org/mpris/MediaPlayer2", t.PLAYER, "OpenUri", V("(s)", ("file:///sandbox/home/Music/lull/%00x.opus",))),
         ("/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Properties", "Set",
          V("(ssv)", (t.PLAYER, "Volume", V("d", float("nan"))))),
         ("/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Properties", "Set",
@@ -114,7 +114,7 @@ def main():
     fake = subprocess.Popen(["/usr/bin/python3", "/lull/tests/e2e/fake_desktop.py"])
     t.wait_for(lambda: (OUT / "desktop.log").exists(), 5)
     time.sleep(0.5)
-    music = pathlib.Path("/sandbox/home/Music")
+    music = pathlib.Path("/sandbox/home/Music/lull")
     t.fresh()
     d = desk.Desk()
     lull = launch()
@@ -136,13 +136,18 @@ def main():
             time.sleep(SLOW / 4)
             continue
         x0, y0 = found
-        d.click(x0 + 300, y0 + 327)
+        d.click(x0 + 380, y0 + 327)
         time.sleep(SLOW / 5)
         d.key(108)
         d.key(28)
         time.sleep(SLOW / 5)
-        d.drag(x0 + 60, y0 + 393, x0 + 200, y0 + 393)
-        d.drag(x0 + 150, y0 + 494, x0 + 260, y0 + 494)
+        d.drag(x0 + 110, y0 + 414, x0 + 260, y0 + 414)
+        # The speaker opens the volume panel; a drag along it, then the wheel on the speaker.
+        d.move(x0 + 406, y0 + 414)
+        time.sleep(SLOW / 10)
+        d.drag(x0 + 280, y0 + 369, x0 + 360, y0 + 369)
+        d.move(x0 + 406, y0 + 414)
+        d.wheel(-2)
         d.key(57)
         time.sleep(SLOW / 10)
         d.key(57)
@@ -151,7 +156,7 @@ def main():
     for i in range(30):
         found = desk.find_window(d.shot()) if i % 5 == 0 else None
         if found:
-            d.click(found[0] + 200, found[1] + 250)
+            d.click(found[0] + 120, found[1] + 340)  # on nothing (the ring plays or pauses)
         activate()
         time.sleep(random.choice([0.0, 0.05, 0.3, SLOW / 10]))
         activate()
