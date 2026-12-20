@@ -52,7 +52,7 @@ const radius: f32 = 12;
 const radius_small: f32 = 8;
 const focus_width: f32 = 2;
 
-pub const width: f32 = 440;
+pub const width: f32 = 360;
 pub const height: f32 = 470;
 const mark_top: f32 = 22;
 pub const ring_left: f32 = (width - ring_size) / 2;
@@ -67,17 +67,17 @@ const sounds_width: f32 = 92;
 const play_top: f32 = 386;
 const row_mid: f32 = play_top + play_size / 2;
 const bar_left: f32 = s6 + play_size + 18;
-const bar_right: f32 = 380;
+const bar_right: f32 = width - 60;
 const time_top: f32 = 424;
 const speaker_size: f32 = 24;
-const speaker_x: f32 = 394;
+const speaker_x: f32 = width - 46;
 /// The speaker's hit box: a finger's width around it, on the row.
 const speaker_hit_x: f32 = speaker_x - 10;
 const speaker_hit_w: f32 = speaker_size + 20;
 /// The volume panel: flat, 8 px corners, quieter than the window, the slider and the number on
 /// one line.
-const panel_x: f32 = 262;
-const panel_w: f32 = width - 16 - panel_x;
+const panel_w: f32 = 162;
+const panel_x: f32 = width - 16 - panel_w;
 const panel_y: f32 = 352;
 const panel_h: f32 = 34;
 const panel_mid: f32 = panel_y + panel_h / 2;
@@ -88,6 +88,8 @@ const panel_ground = Colour.hex(0x111612);
 const panel_edge = Colour.hex(0x1d231e);
 const panel_track = Colour.hex(0x232823);
 const panel_knob = Colour.hex(0xdfe4d9);
+const folder_face: canvas_mod.Face = .strong;
+const folder_colour = ink;
 /// Half the height of Inter's digits (1490 of 2048 units), in ems: puts a number's middle on a line.
 const digit_middle: f32 = 0.364;
 const sheet_bottom: f32 = 300;
@@ -102,9 +104,8 @@ const pill_y: f32 = 11;
 const pill_line: f32 = 28;
 const square: f32 = 7;
 /// The drawer covers what the Sounds sheet does at its tallest.
-/// As wide as in the first, 360 px window, under the Timer pill: the spare room is on the left.
-const drawer_w: f32 = 336;
-const drawer_x: f32 = width - s3 - drawer_w;
+const drawer_x: f32 = s3;
+const drawer_w: f32 = width - 2 * s3;
 const drawer_top: f32 = 56;
 const drawer_h: f32 = sheet_bottom - drawer_top;
 const pane_x: f32 = drawer_x + 2 * s3 - s1;
@@ -298,9 +299,8 @@ const wheel_notch_px: f32 = 15;
 const seek_slider: Slider = .{ .x = bar_left - thumb / 2, .y = row_mid - hit / 2, .w = bar_right - bar_left + thumb, .step = 30 };
 const volume_slider: Slider = .{ .x = panel_bar_left - thumb / 2, .y = panel_mid - hit / 2, .w = panel_bar_right - panel_bar_left + thumb, .step = 5 };
 const sounds_x: f32 = width - sounds_width - s3;
-/// Like the drawer: as wide as it was, under Sounds.
-const sheet_w: f32 = 336;
-const sheet_x: f32 = width - s3 - sheet_w;
+const sheet_x: f32 = s3;
+const sheet_w: f32 = width - 2 * s3;
 
 pub const Ui = struct {
     status: link.Status = .{},
@@ -1391,10 +1391,20 @@ pub const Ui = struct {
             }
         }
         c.clip = saved_clip;
-        const footer = if (self.row_count == 0) "Add .opus files to ~/Music/lull." else "More appear as you add them to ~/Music/lull.";
-        const fx = sheet_x + 2 * s3 - s1;
+        // Under "No sounds yet" one line; under the rows "Add more to" on the left and the folder,
+        // heavier and brighter, on the right, ending where the lengths do.
+        const inset = 2 * s3 - s1;
+        const fit = sheet_w - 2 * inset;
         const flh = Canvas.lineHeight(fonts, .body, label_size);
-        _ = c.text(fonts, .body, label_size, fx, top + h - hit + s1 + (hit - s2 - flh) / 2, quiet, footer, sheet_w - 2 * (fx - sheet_x), 0);
+        const fy = top + h - hit + s1 + (hit - s2 - flh) / 2;
+        if (self.row_count == 0) {
+            _ = c.text(fonts, .body, label_size, sheet_x + inset, fy, quiet, "Add .opus files to ~/Music/lull.", fit, 0);
+        } else {
+            const folder = "~/Music/lull";
+            const fw = @min(fit, Canvas.measure(fonts, folder_face, label_size, 0, folder));
+            _ = c.text(fonts, folder_face, label_size, sheet_x + sheet_w - inset - fw, fy, folder_colour, folder, fit, 0);
+            _ = c.text(fonts, .body, label_size, sheet_x + inset, fy, quiet, "Add more to", fit - fw - s6, 0);
+        }
     }
 
     /// The areas the accent colour paints, so a new tone redraws only those.
@@ -1472,20 +1482,20 @@ test "seek commits on release" {
     var buf: [8]link.Request = undefined;
     ui.pointerMoved(130, 414);
     ui.press(130, 414);
-    ui.pointerMoved(239, 414);
+    ui.pointerMoved(199, 414);
     try testing.expectEqual(@as(usize, 0), taken(&ui, &buf).len);
-    ui.release(239, 414);
+    ui.release(199, 414);
     const got = taken(&ui, &buf);
     try testing.expectEqual(@as(usize, 1), got.len);
     try testing.expect(@max(got[0].seek, 14_406) - @min(got[0].seek, 14_406) < 150);
 
     ui.press(130, 414);
-    ui.pointerMoved(348, 414);
+    ui.pointerMoved(280, 414);
     ui.key(.escape, false);
-    ui.release(348, 414);
+    ui.release(280, 414);
     try testing.expectEqual(@as(usize, 0), taken(&ui, &buf).len);
 
-    ui.press(239, 414);
+    ui.press(199, 414);
     ui.pointerMoved(900, 414);
     ui.release(900, 414);
     try testing.expectEqualDeep(@as([]const link.Request, &.{.{ .seek = 28_813 }}), taken(&ui, &buf));
@@ -1495,33 +1505,33 @@ test "the speaker opens the volume panel, and the volume follows a drag in it" {
     var ui = rainUi(.paused);
     var buf: [8]link.Request = undefined;
     // Closed, the panel's place is the window's: nothing to drag there.
-    try testing.expect(!ui.hitAt(300, 369).eql(.volume));
-    ui.pointerMoved(406, 414);
-    try testing.expect(ui.panelOpen() and ui.hitAt(300, 369).eql(.volume));
+    try testing.expect(!ui.hitAt(220, 369).eql(.volume));
+    ui.pointerMoved(326, 414);
+    try testing.expect(ui.panelOpen() and ui.hitAt(220, 369).eql(.volume));
     // The gap on the way up, and the number's end of the panel, keep it open.
-    ui.pointerMoved(406, 389);
-    ui.pointerMoved(410, 369);
+    ui.pointerMoved(326, 389);
+    ui.pointerMoved(330, 369);
     try testing.expect(ui.panelOpen());
-    ui.pointerMoved(300, 369);
-    ui.press(300, 369);
-    ui.pointerMoved(327, 369);
+    ui.pointerMoved(220, 369);
+    ui.press(220, 369);
+    ui.pointerMoved(247, 369);
     const sent = taken(&ui, &buf);
     try testing.expect(sent.len >= 2 and sent[sent.len - 1].volume >= 48 and sent[sent.len - 1].volume <= 52);
     // A drag off the panel keeps it open; let go there, it closes.
-    ui.pointerMoved(327, 250);
+    ui.pointerMoved(247, 250);
     try testing.expect(ui.panelOpen());
-    ui.release(327, 250);
+    ui.release(247, 250);
     try testing.expect(!ui.panelOpen());
     // Onto the seek bar from the panel closes it too, and so does leaving the window.
-    ui.pointerMoved(406, 414);
-    ui.pointerMoved(300, 369);
-    ui.pointerMoved(239, 414);
+    ui.pointerMoved(326, 414);
+    ui.pointerMoved(220, 369);
+    ui.pointerMoved(199, 414);
     try testing.expect(!ui.panelOpen());
-    ui.pointerMoved(406, 414);
+    ui.pointerMoved(326, 414);
     ui.pointerLeft();
     try testing.expect(!ui.panelOpen());
     // The Sounds list or the Timer drawer closes it.
-    ui.pointerMoved(406, 414);
+    ui.pointerMoved(326, 414);
     ui.showSheet(true);
     try testing.expect(!ui.panelOpen());
 }
@@ -1578,35 +1588,35 @@ test "the wheel over the speaker turns the volume, 5% a notch, with the panel sh
     var ui = rainUi(.paused);
     var buf: [32]link.Request = undefined;
     // On the speaker: a notch up is louder, two down quieter, and the panel opens.
-    ui.wheel(406, 414, -15, -120);
+    ui.wheel(326, 414, -15, -120);
     try testing.expect(ui.panelOpen());
-    ui.wheel(406, 414, 30, 240);
+    ui.wheel(326, 414, 30, 240);
     try testing.expectEqualDeep(@as([]const link.Request, &.{ .{ .volume = 50 }, .{ .volume = 40 } }), taken(&ui, &buf));
     // A high-resolution wheel: four quarter notches make one.
-    for (0..3) |_| ui.wheel(406, 414, -3.75, -30);
+    for (0..3) |_| ui.wheel(326, 414, -3.75, -30);
     try testing.expectEqual(@as(usize, 0), taken(&ui, &buf).len);
-    ui.wheel(406, 414, -3.75, -30);
+    ui.wheel(326, 414, -3.75, -30);
     try testing.expectEqualDeep(@as([]const link.Request, &.{.{ .volume = 45 }}), taken(&ui, &buf));
     // A touchpad: 15 px a notch, the rest kept.
-    ui.wheel(406, 414, -10, 0);
+    ui.wheel(326, 414, -10, 0);
     try testing.expectEqual(@as(usize, 0), taken(&ui, &buf).len);
-    ui.wheel(406, 414, -10, 0);
+    ui.wheel(326, 414, -10, 0);
     try testing.expectEqualDeep(@as([]const link.Request, &.{.{ .volume = 50 }}), taken(&ui, &buf));
     // Over the open panel too; over the ring not, and a part notch is forgotten there.
-    ui.wheel(300, 369, 15, 120);
+    ui.wheel(220, 369, 15, 120);
     try testing.expectEqualDeep(@as([]const link.Request, &.{.{ .volume = 45 }}), taken(&ui, &buf));
-    ui.wheel(406, 414, -60, -60);
+    ui.wheel(326, 414, -60, -60);
     ui.wheel(220, 150, -60, -60);
-    ui.wheel(406, 414, -60, -60);
+    ui.wheel(326, 414, -60, -60);
     try testing.expectEqual(@as(usize, 0), taken(&ui, &buf).len);
     // It stops at the ends.
-    for (0..30) |_| ui.wheel(406, 414, -15, -120);
+    for (0..30) |_| ui.wheel(326, 414, -15, -120);
     try testing.expectEqual(@as(u8, 100), ui.status.volume);
     // With the Sounds list open, the speaker is behind it: the wheel does nothing there.
     ui.status.volume = 45;
     _ = taken(&ui, &buf);
     ui.showSheet(true);
-    ui.wheel(406, 414, -15, -120);
+    ui.wheel(326, 414, -15, -120);
     try testing.expectEqual(@as(u8, 45), ui.status.volume);
 }
 
@@ -1655,17 +1665,17 @@ test "every control is reachable by tab" {
 test "sounds list" {
     var ui = rainUi(.paused);
     var buf: [8]link.Request = undefined;
-    ui.pointerMoved(380, 327);
-    ui.press(380, 327);
+    ui.pointerMoved(300, 327);
+    ui.press(300, 327);
     try testing.expect(ui.sheet_open);
     try testing.expectEqualDeep(@as([]const link.Request, &.{.list}), taken(&ui, &buf));
-    ui.release(380, 327);
+    ui.release(300, 327);
     ui.receive(link.ToWindow.decode("M\t7\t5100\t0\tOcean\t28813\t1\t" ++ rain).?);
     answer(&ui, .paused);
     click(&ui, 52, 414);
     try testing.expect(!ui.sheet_open);
     try testing.expectEqual(@as(usize, 0), taken(&ui, &buf).len);
-    click(&ui, 380, 327);
+    click(&ui, 300, 327);
     ui.receive(.{ .status = .{} }); // An old snapshot changes nothing.
     click(&ui, 120, 185);
     try testing.expectEqualDeep(@as([]const link.Request, &.{ .list, .{ .open = .{ .list = 7, .row = 0 } } }), taken(&ui, &buf));
@@ -1675,7 +1685,7 @@ test "sounds list" {
 test "a row pressed, then replaced by a new list before release, is no click" {
     var ui = rainUi(.paused);
     var buf: [8]link.Request = undefined;
-    click(&ui, 380, 327);
+    click(&ui, 300, 327);
     ui.receive(link.ToWindow.decode("M\t7\t5100\t0\tOcean\t28813\t0\t" ++ rain).?);
     _ = taken(&ui, &buf);
     ui.pointerMoved(120, 185);
@@ -1706,7 +1716,7 @@ test "play is off with no sound, and an unplayable row can't be opened" {
     try testing.expectEqual(@as(usize, 0), taken(&empty, &buf).len);
 
     var long = rainUi(.paused);
-    click(&long, 380, 327);
+    click(&long, 300, 327);
     long.receive(link.ToWindow.decode("M\t2\t1700\t0\tFocus sound 1\t28813\t1\tLong\t0\t0\tBroken download\t3400\t0\tFocus sound 2").?);
     click(&long, 120, 48.0 + 8.0 + 2.0 * 52.0 + 24.0);
     try testing.expectEqualDeep(@as([]const link.Request, &.{.list}), taken(&long, &buf));
@@ -1730,9 +1740,9 @@ test "the pill opens the drawer, and the drawer and the Sounds sheet never both 
     var ui = rainUi(.paused);
     var buf: [8]link.Request = undefined;
     // Level with "lull", at the top right.
-    try testing.expect(ui.hitAt(380, 33).eql(.timer));
-    try testing.expectEqual(Cursor.pointer, ui.cursorAt(380, 33));
-    click(&ui, 380, 33);
+    try testing.expect(ui.hitAt(300, 33).eql(.timer));
+    try testing.expectEqual(Cursor.pointer, ui.cursorAt(300, 33));
+    click(&ui, 300, 33);
     try testing.expect(ui.drawer_open);
     // Outside it, a press only closes it.
     click(&ui, 52, 414);
@@ -1742,7 +1752,7 @@ test "the pill opens the drawer, and the drawer and the Sounds sheet never both 
     try testing.expect(ui.drawer_open);
     ui.key(.escape, false);
     try testing.expect(!ui.drawer_open);
-    click(&ui, 380, 327);
+    click(&ui, 300, 327);
     try testing.expect(ui.sheet_open);
     ui.key(.timer, false);
     try testing.expect(ui.drawer_open and !ui.sheet_open);
@@ -1917,6 +1927,45 @@ fn shot(ui: *const Ui, name: []const u8, ring: []const u32) !void {
     }
 }
 
+test "the list's hint ends where the lengths do" {
+    const fonts_mod = @import("fonts.zig");
+    var used: fonts_mod.Used = undefined;
+    const fonts = fonts_mod.load(&used);
+    var painter: canvas_mod.TestPainter = undefined;
+    try painter.init(&fonts);
+    defer painter.deinit();
+    const pixels = try testing.allocator.alloc(u32, test_w * test_h);
+    defer testing.allocator.free(pixels);
+    const ring = try testing.allocator.alloc(u32, 300 * 300);
+    defer testing.allocator.free(ring);
+    @memset(ring, ground.pixel());
+    var ui = rainUi(.paused);
+    ui.showSheet(true);
+    ui.receive(link.ToWindow.decode("M\t7\t5100\t0\tOcean Waves\t28813\t1\t" ++ rain).?);
+    var c: Canvas = .init(pixels, test_w, test_h, .one, &painter.renderer);
+    ui.draw(&c, &fonts, ring, 300);
+    const top = sheet_bottom - ui.sheetHeight();
+    // The rightmost ink on a band, against what is under it.
+    const right = struct {
+        fn of(px: []const u32, y0: f32, y1: f32, x1: f32, under: Colour) usize {
+            const ya: usize = @intFromFloat(y0);
+            const yb: usize = @intFromFloat(y1);
+            const xa: usize = @intFromFloat(sheet_x + 2);
+            const xb: usize = @intFromFloat(x1);
+            var most: usize = 0;
+            for (ya..yb) |y| for (xa..xb) |x| {
+                if (px[y * test_w + x] != under.pixel()) most = @max(most, x);
+            };
+            return most;
+        }
+    }.of;
+    // Inside the first row, clear of its corners; and the strip under the rows.
+    const length_end = right(pixels, top + s2 + 12, top + s2 + row_height - 12, sheet_x + sheet_w - s2 - 2, row_colour);
+    const hint_end = right(pixels, top + ui.sheetHeight() - hit + s1, top + ui.sheetHeight() - s2, sheet_x + sheet_w - 2, raised);
+    try testing.expect(length_end > 0 and hint_end > 0);
+    try testing.expect(@max(length_end, hint_end) - @min(length_end, hint_end) <= 1);
+}
+
 test "draws every state" {
     const ring = try testing.allocator.alloc(u32, 300 * 300);
     defer testing.allocator.free(ring);
@@ -1930,7 +1979,7 @@ test "draws every state" {
     try shot(&ui, "playing-focus", ring);
     ui.focus = .none;
     ui.keyboard = false;
-    ui.pointerMoved(406, 414);
+    ui.pointerMoved(326, 414);
     try shot(&ui, "volume", ring);
     ui.pointerLeft();
     ui.showSheet(true);

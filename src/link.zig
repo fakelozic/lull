@@ -119,7 +119,7 @@ const most_phase: u32 = @as(u32, plan.most) * 60;
 pub const most_seconds: u64 = 1 << 32;
 
 /// The window's size in logical pixels.
-pub const window_width: u32 = 440;
+pub const window_width: u32 = 360;
 pub const window_height: u32 = 470;
 
 /// Bytes of pixels a window keeps when it draws at `scale` (in 120ths): two shared buffers for
@@ -472,7 +472,7 @@ fn roundTrip(message: ToWindow) !ToWindow {
 }
 
 test "every message survives the trip" {
-    try testing.expectEqual(@as(usize, 1320 * 1410 * 4 * 2), (try roundTrip(.{ .grant = pixelBytes(360) })).grant);
+    try testing.expectEqual(@as(usize, 1080 * 1410 * 4 * 2), (try roundTrip(.{ .grant = pixelBytes(360) })).grant);
     const title = try roundTrip(.{ .title = "Rain on Window \u{2602} (8h)" });
     try testing.expectEqualStrings("Rain on Window \u{2602} (8h)", title.title);
     for (std.enums.values(Playback)) |playback| for (std.enums.values(Problem)) |problem| {

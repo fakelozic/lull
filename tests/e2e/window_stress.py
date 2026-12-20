@@ -201,21 +201,21 @@ def input_storm():
         if choice < 0.2:
             run.click(52, 414)
         elif choice < 0.35:
-            run.click(random.randint(98, 380), 414)
+            run.click(random.randint(98, 300), 414)
         elif choice < 0.5:
             # The speaker opens the volume panel: a drag along its slider, or the wheel on the speaker.
-            d.move(*run.xy(406, 414))
+            d.move(*run.xy(326, 414))
             time.sleep(0.05)
             if random.random() < 0.5:
-                d.move(*run.xy(276, 369))
+                d.move(*run.xy(196, 369))
                 d.button(True)
-                for x in range(276, 380, 12):
+                for x in range(196, 300, 12):
                     d.move(*run.xy(x, 369))
                 d.button(False)
             else:
                 d.wheel(random.choice([-3, -1, 1, 2]))
         elif choice < 0.6:
-            run.click(380, 327)
+            run.click(300, 327)
             d.key(1)
         else:
             d.move(*run.xy(180, 160))
@@ -278,7 +278,7 @@ def huge_folder():
     run.wait_for("window.opened")
     run.find()
     for _ in range(12):
-        run.click(380, 327, 2.0)
+        run.click(300, 327, 2.0)
         d.key(108)
         d.key(1)
         time.sleep(0.3)
@@ -296,7 +296,7 @@ def sound_switches():
     fds = run.open_files()
     current = 0
     for index in range(60):
-        run.click(380, 327, 0.3)
+        run.click(300, 327, 0.3)
         # The list opens with the first row in focus, as in the Rust version: step down to the next sound.
         current = (current + 1) % 3
         for _ in range(current):
@@ -319,14 +319,14 @@ def many_scripts():
     run = Run("every-writing-system", music=music)
     run.wait_for("window.opened")
     run.find()
-    run.click(380, 327, 2)
-    desk.save_png(d.shot()[run.at[1]:run.at[1] + 470, run.at[0]:run.at[0] + 440], OUT / "every-writing-system.png")
+    run.click(300, 327, 2)
+    desk.save_png(d.shot()[run.at[1]:run.at[1] + 470, run.at[0]:run.at[0] + 360], OUT / "every-writing-system.png")
     for _ in range(len(samples)):
         d.key(108)
         time.sleep(0.2)
     d.key(28)
     time.sleep(2)
-    desk.save_png(d.shot()[run.at[1]:run.at[1] + 470, run.at[0]:run.at[0] + 440], OUT / "every-writing-system-chosen.png")
+    desk.save_png(d.shot()[run.at[1]:run.at[1] + 470, run.at[0]:run.at[0] + 360], OUT / "every-writing-system-chosen.png")
     run.finish(playing=False)
 
 
@@ -340,7 +340,7 @@ def enormous_folder():
     run = Run("150000-sounds", music=music)
     run.wait_for("app.ready", 40)
     run.find()
-    run.click(380, 327, 8)
+    run.click(300, 327, 8)
     run.finish(playing=False)
 
 
@@ -360,7 +360,7 @@ def hostile_list():
     run.wait_for("window.opened")
     run.find()
     for _ in range(len(list(music.iterdir()))):
-        run.click(380, 327, 0.5)
+        run.click(300, 327, 0.5)
         d.key(108)
         d.key(28)
         time.sleep(1.5)
@@ -412,9 +412,9 @@ def scales():
         found = run.find()
         time.sleep(2)
         if found:
-            w, h = round(440 * scale), round(470 * scale)
+            w, h = round(360 * scale), round(470 * scale)
             desk.save_png(d.shot()[run.at[1]:run.at[1] + h, run.at[0]:run.at[0] + w], OUT / f"scale-{label}.png")
-        run.click(380, 327, 2)
+        run.click(300, 327, 2)
         run.click(52, 414, 2)
         run.click(52, 414, 3)
         run.finish(need={"user.pause": 1})
@@ -434,7 +434,7 @@ def scale_3():
     found = run.find()
     time.sleep(2)
     if found:
-        desk.save_png(d.shot()[run.at[1]:run.at[1] + 1410, run.at[0]:run.at[0] + 1320], OUT / "scale-3.png")
+        desk.save_png(d.shot()[run.at[1]:run.at[1] + 1410, run.at[0]:run.at[0] + 1080], OUT / "scale-3.png")
 
     def lift():
         try:

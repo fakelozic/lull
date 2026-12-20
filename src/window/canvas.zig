@@ -71,8 +71,8 @@ pub const Rect = draw.DeviceRect;
 
 /// The fonts the window uses, by their place in `Fonts` (see fonts.zig): Barlow Condensed for the
 /// title, Inter for words, Inter again for numbers that change (`figures`), Inter Bold for the
-/// timer's clock.
-pub const Face = enum(u8) { display, body, figures, clock };
+/// timer's clock, Inter SemiBold for a word that stands out (`strong`).
+pub const Face = enum(u8) { display, body, figures, clock, strong };
 
 /// The window's faces, in `Face` order.
 pub const Fonts = ztext.Fonts;

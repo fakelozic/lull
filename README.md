@@ -49,7 +49,7 @@ lull plays the `.opus` files in `~/Music/lull`, and nothing else in `~/Music`. C
 
 The play button and the seek bar share one row, with the speaker at its end. Point at the speaker and the volume slider opens above it; it stays open while the pointer is on the speaker, the slider, or on its way from one to the other. The mouse wheel over the speaker opens it too and turns the volume up or down, 5% a notch.
 
-The title and the name are Barlow Condensed (bundled). Everything else is Inter from your system, with even-width digits so the times don't shift as they count. Without Inter, lull uses Noto Sans or DejaVu Sans.
+The title and the name are Barlow Condensed (bundled). Everything else is Inter from your system, with even-width digits so the times don't shift as they count, and SemiBold for the `~/Music/lull` folder under the Sounds list. Without Inter, lull uses Noto Sans or DejaVu Sans.
 
 Closing the window keeps it in the tray, playing or paused. So does closing the terminal it was started from.
 Running `lull` again brings it back (`--play`, `--at`, `--timer`, `--focus` and a file in ~/Music/lull pass through). It always starts paused.

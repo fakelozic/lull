@@ -360,9 +360,9 @@ test "two windows at 3x never pass the budget, and the survivor gets it all back
     var new: Window = .{ .id = 2, .pid = 0, .socket = -1, .stderr = -1, .grant = least_grant };
     wd.window = &new;
     wd.regrant();
-    // It may grow only into what the old one left.
+    // It may grow only into what the old one left (at 360 x 470 that is all of 3x).
     try std.testing.expect(wd.spent(null) <= windows_budget);
-    try std.testing.expect(new.grant > least_grant and new.grant < most_grant);
+    try std.testing.expectEqual(@min(most_grant, windows_budget - 2 * window_base - most_grant), new.grant);
     try std.testing.expect(std.mem.startsWith(u8, new.out[0..new.out_len], "G\t"));
     // The old one is gone: the new one may now draw at 3x.
     wd.leaving_count = 0;

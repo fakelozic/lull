@@ -136,17 +136,17 @@ def main():
             time.sleep(SLOW / 4)
             continue
         x0, y0 = found
-        d.click(x0 + 380, y0 + 327)
+        d.click(x0 + 300, y0 + 327)
         time.sleep(SLOW / 5)
         d.key(108)
         d.key(28)
         time.sleep(SLOW / 5)
-        d.drag(x0 + 110, y0 + 414, x0 + 260, y0 + 414)
+        d.drag(x0 + 110, y0 + 414, x0 + 190, y0 + 414)
         # The speaker opens the volume panel; a drag along it, then the wheel on the speaker.
-        d.move(x0 + 406, y0 + 414)
+        d.move(x0 + 326, y0 + 414)
         time.sleep(SLOW / 10)
-        d.drag(x0 + 280, y0 + 369, x0 + 360, y0 + 369)
-        d.move(x0 + 406, y0 + 414)
+        d.drag(x0 + 200, y0 + 369, x0 + 280, y0 + 369)
+        d.move(x0 + 326, y0 + 414)
         d.wheel(-2)
         d.key(57)
         time.sleep(SLOW / 10)

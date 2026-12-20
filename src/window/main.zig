@@ -67,7 +67,7 @@ pub fn run(still: bool, asked: ?u64) !void {
     const w = &window;
     var used: fonts_mod.Used = undefined;
     w.fonts = fonts_mod.load(&used);
-    log.notef("window.fonts", "body={s} clock={s}", .{ used.body, used.clock });
+    log.notef("window.fonts", "body={s} clock={s} strong={s}", .{ used.body, used.clock, used.strong });
     w.cache = try .init(std.heap.c_allocator, .{});
     defer w.cache.deinit();
     w.renderer = .{ .fonts = &w.fonts, .cache = &w.cache };
