@@ -10,6 +10,7 @@ const view = @import("view.zig");
 const timecode = @import("../timecode.zig");
 const track = @import("../track.zig");
 const canvas_mod = @import("canvas.zig");
+const draw_mod = @import("zui").draw;
 const plan = @import("../timer/plan.zig");
 const fields = @import("../timer/fields.zig");
 
@@ -58,6 +59,12 @@ const mark_top: f32 = 22;
 pub const ring_left: f32 = (width - ring_size) / 2;
 pub const ring_top: f32 = 18;
 pub const ring_size: f32 = 300;
+
+/// The ring's width in device pixels where `Canvas.image` puts it. A picture this size is copied
+/// as it is; one a pixel off is resampled every frame, which costs sixty times as much.
+pub fn ringAcross(scale: draw_mod.Scale) usize {
+    return canvas_mod.squareOf(scale, ring_left, ring_top, ring_size).snap(scale).width();
+}
 const title_top: f32 = 310;
 const detail_top: f32 = 352;
 const sounds_top: f32 = 305;
@@ -1964,6 +1971,17 @@ test "the list's hint ends where the lengths do" {
     const hint_end = right(pixels, top + ui.sheetHeight() - hit + s1, top + ui.sheetHeight() - s2, sheet_x + sheet_w - 2, raised);
     try testing.expect(length_end > 0 and hint_end > 0);
     try testing.expect(@max(length_end, hint_end) - @min(length_end, hint_end) <= 1);
+}
+
+test "the ring's picture fits its box exactly at every scale" {
+    for (120..361) |per120| {
+        const scale: draw_mod.Scale = .{ .per120 = @intCast(per120) };
+        const box = canvas_mod.squareOf(scale, ring_left, ring_top, ring_size).snap(scale);
+        try testing.expectEqual(box.width(), box.height());
+        try testing.expectEqual(box.width(), ringAcross(scale));
+        // Within a pixel of the size it is meant to have.
+        try testing.expectApproxEqAbs(scale.px(ring_size), @as(f32, @floatFromInt(box.width())), 1.01);
+    }
 }
 
 test "draws every state" {

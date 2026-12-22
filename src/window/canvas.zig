@@ -69,6 +69,16 @@ fn byte(v: f32) u8 {
 /// A rectangle in device pixels, end exclusive.
 pub const Rect = draw.DeviceRect;
 
+/// The box where a square picture shows, square in device pixels too. Snapping each edge by itself
+/// makes some boxes a pixel taller than wide (307 by 308), and a picture that doesn't fit its box
+/// exactly is resampled every time it is drawn.
+pub fn squareOf(scale: draw.Scale, x: f32, y: f32, size: f32) draw.Rect {
+    const r: draw.Rect = .{ .x = x, .y = y, .w = size, .h = size };
+    const box = r.snap(scale);
+    const side = scale.fromDevice(@intCast(box.width()));
+    return .{ .x = scale.fromDevice(box.x0), .y = scale.fromDevice(box.y0), .w = side, .h = side };
+}
+
 /// The fonts the window uses, by their place in `Fonts` (see fonts.zig): Barlow Condensed for the
 /// title, Inter for words, Inter again for numbers that change (`figures`), Inter Bold for the
 /// timer's clock, Inter SemiBold for a word that stands out (`strong`).
@@ -153,9 +163,9 @@ pub const Canvas = struct {
     }
 
     /// Copies a square image of `side` pixels into the logical box at `x, y`, `size` wide, scaling
-    /// smoothly when the display scale isn't 1.
+    /// smoothly when `side` isn't the box's own size (`squareOf`).
     pub fn image(c: *Canvas, x: f32, y: f32, size: f32, src: []const u32, side: usize) void {
-        c.target().image(.{ .x = x, .y = y, .w = size, .h = size }, 0, draw.circle_exponent, .{
+        c.target().image(squareOf(c.inner.scale, x, y, size), 0, draw.circle_exponent, .{
             .pixels = src,
             .width = @intCast(side),
             .height = @intCast(side),

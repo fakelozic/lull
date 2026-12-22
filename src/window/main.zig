@@ -96,6 +96,8 @@ pub fn run(still: bool, asked: ?u64) !void {
     // The compositor works on the window while the first snapshot arrives.
     try w.display.conn.flushBlocking();
     w.link.waitForStatus(started + first_snapshot, &w.ui);
+    // The grant came with the first snapshot; `update` only hears of later ones.
+    w.toplevel.surface.setMaxScale(grantScale(w.link.grant));
     w.ui.request(.hello);
     w.ui.request(.{ .watch = !still });
     w.sendRequests();
@@ -425,8 +427,7 @@ const Window = struct {
 
     /// Draws the ring at its box's real size, so it is as sharp as the text around it.
     fn fitRing(self: *Window) void {
-        const box = self.view(self.drawn).cover(ui_mod.ring_left, ui_mod.ring_top, ui_mod.ring_size, ui_mod.ring_size, 0);
-        const across: usize = @intCast(box.x1 - box.x0);
+        const across = ui_mod.ringAcross(self.drawn);
         if (@min(across, ripples.most_size) == self.ring.size) return;
         self.ring.resize(across);
         self.paintRing();

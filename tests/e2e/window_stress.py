@@ -417,7 +417,11 @@ def scales():
         run.click(300, 327, 2)
         run.click(52, 414, 2)
         run.click(52, 414, 3)
-        run.finish(need={"user.pause": 1})
+        # Drawn at the display's own scale, not at 1x and stretched.
+        drawn = [int(e["detail"].split()[0].split("=")[1]) for e in run.events("window.buffers")]
+        last, want = drawn[-1] if drawn else None, round(value * 120)
+        run.finish(need={"user.pause": 1}, note=f"drawn at {last}",
+                   fail=None if last == want else f"the window drew at {last}, not {want}")
     apply_scale(1.0)
 
 
