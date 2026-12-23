@@ -7,8 +7,8 @@
         // zui at a pushed commit. To work on both at once, point it at a checkout instead:
         // `.zui = .{ .path = "../zui" },`
         .zui = .{
-            .url = "git+https://github.com/fakelozic/zui#d5d03e7c812b88fcb7f917ff5169b576544c77f676ac33362a3541ecf4d7257b",
-            .hash = "zui-0.2.0-dev-AKvLmIa7UQBpi8KJYJuER7tetfdbiVqPqC9HKOZJ55Ab",
+            .url = "git+https://github.com/fakelozic/zui#e1ac005e9b2d60f87f3cb21c51df38260dddf695bd1d2ca108e4352013ceee72",
+            .hash = "zui-0.2.0-dev-AKvLmAIIUgCNh9EURiDVX-t7uE1N-921FUp7K1aXG4GZ",
         },
     },
     .paths = .{ "build.zig", "build.zig.zon", "src", "tests", "LICENSE", "README.md" },
