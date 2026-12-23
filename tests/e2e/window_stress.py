@@ -230,9 +230,9 @@ def input_storm():
             d.move(*run.xy(326, 414))
             time.sleep(0.05)
             if random.random() < 0.5:
-                d.move(*run.xy(196, 369))
+                d.move(*run.xy(209, 369))
                 d.button(True)
-                for x in range(196, 300, 12):
+                for x in range(209, 330, 12):
                     d.move(*run.xy(x, 369))
                 d.button(False)
             else:

@@ -81,24 +81,21 @@ const speaker_x: f32 = width - 46;
 /// The speaker's hit box: a finger's width around it, on the row.
 const speaker_hit_x: f32 = speaker_x - 10;
 const speaker_hit_w: f32 = speaker_size + 20;
-/// The volume panel: flat, 8 px corners, quieter than the window, the slider and the number on
-/// one line. The slider ends where its knob, all the way up, leaves "100%" clear.
-const panel_w: f32 = 180;
+/// The volume panel: flat, 8 px corners, quieter than the window, and only the slider in it: people
+/// set it by ear. Its knob, at either end, has the same 10 px to the panel's end as above and below.
+const panel_w: f32 = 152;
 const panel_x: f32 = width - 16 - panel_w;
 const panel_y: f32 = 352;
 const panel_h: f32 = 34;
 const panel_mid: f32 = panel_y + panel_h / 2;
-const panel_bar_left: f32 = panel_x + 14;
-const panel_bar_right: f32 = panel_x + panel_w - 64;
-const panel_number_size: f32 = 12;
+const panel_bar_left: f32 = panel_x + 17;
+const panel_bar_right: f32 = panel_x + panel_w - 17;
 const panel_ground = Colour.hex(0x111612);
 const panel_edge = Colour.hex(0x1d231e);
 const panel_track = Colour.hex(0x232823);
 const panel_knob = Colour.hex(0xdfe4d9);
 const folder_face: canvas_mod.Face = .strong;
 const folder_colour = ink;
-/// Half the height of Inter's digits (1490 of 2048 units), in ems: puts a number's middle on a line.
-const digit_middle: f32 = 0.364;
 const sheet_bottom: f32 = 300;
 const sheet_rows: usize = 4;
 const pitch: f32 = row_height + s1;
@@ -1069,7 +1066,7 @@ pub const Ui = struct {
         self.drawPlay(c);
         self.drawSpeaker(c);
         self.drawPill(c, fonts);
-        if (self.panelOpen()) self.drawPanel(c, fonts);
+        if (self.panelOpen()) self.drawPanel(c);
         if (self.drawer_open) self.drawDrawer(c, fonts);
         if (self.sheet_open) self.drawSheet(c, fonts);
     }
@@ -1252,9 +1249,10 @@ pub const Ui = struct {
         const lit = self.panelOpen() or self.hover.eql(.speaker);
         const body = rounded(.{ .{ 1, 9 }, .{ 4.5, 9 }, .{ 9, 5 }, .{ 9, 19 }, .{ 4.5, 15 }, .{ 1, 15 } }, 1.1);
         const level = self.volumeShown();
-        const low = arc(3.5, 46);
-        const mid = arc(7.5, 48);
-        const high = arc(11.5, 50);
+        // Each wave a little taller than the one inside it, and the last as tall as the cone.
+        const low = arc(3.5, 44);
+        const mid = arc(7, 40);
+        const high = arc(10.5, 35);
         // Off: a cross where the waves go.
         const cross_a = capsule(.{ 13.5, 9 }, .{ 19.5, 15 });
         const cross_b = capsule(.{ 13.5, 15 }, .{ 19.5, 9 });
@@ -1345,8 +1343,8 @@ pub const Ui = struct {
         return out;
     }
 
-    /// The volume panel: a flat box, the slider, and the number centred on the slider's line.
-    fn drawPanel(self: *const Ui, c: *Canvas, fonts: *const Fonts) void {
+    /// The volume panel: a flat box and the slider.
+    fn drawPanel(self: *const Ui, c: *Canvas) void {
         c.box(panel_x, panel_y, panel_w, panel_h, radius_small, panel_ground, 0);
         c.box(panel_x, panel_y, panel_w, panel_h, radius_small, panel_edge, 1);
         const s = volume_slider;
@@ -1357,11 +1355,6 @@ pub const Ui = struct {
         if (part > 0) c.box(s.x + thumb / 2, panel_mid - line_width / 2, s.span() * part, line_width, line_width / 2, self.tone, 0);
         const lit = self.hover.eql(.volume) or self.volume.active;
         c.box(s.x + s.span() * part, panel_mid - thumb / 2, thumb, thumb, thumb / 2, if (lit) white else panel_knob, 0);
-        var buf: [8]u8 = undefined;
-        const percent = std.fmt.bufPrint(&buf, "{d}%", .{value}) catch unreachable;
-        const w = Canvas.measure(fonts, .figures, panel_number_size, 0, percent);
-        const top = panel_mid - Canvas.ascent(fonts, .figures, panel_number_size) + digit_middle * panel_number_size;
-        _ = c.text(fonts, .figures, panel_number_size, panel_x + panel_w - 12 - w, top, quiet, percent, null, 0);
     }
 
     fn drawPlay(self: *const Ui, c: *Canvas) void {
@@ -1542,26 +1535,26 @@ test "the speaker opens the volume panel, and the volume follows a drag in it" {
     var ui = rainUi(.paused);
     var buf: [8]link.Request = undefined;
     // Closed, the panel's place is the window's: nothing to drag there.
-    try testing.expect(!ui.hitAt(202, 369).eql(.volume));
+    try testing.expect(!ui.hitAt(240, 369).eql(.volume));
     ui.pointerMoved(326, 414);
-    try testing.expect(ui.panelOpen() and ui.hitAt(202, 369).eql(.volume));
-    // The gap on the way up, and the number's end of the panel, keep it open.
+    try testing.expect(ui.panelOpen() and ui.hitAt(240, 369).eql(.volume));
+    // The gap on the way up, and the panel's end past the slider, keep it open.
     ui.pointerMoved(326, 389);
-    ui.pointerMoved(330, 369);
+    ui.pointerMoved(340, 369);
     try testing.expect(ui.panelOpen());
-    ui.pointerMoved(202, 369);
-    ui.press(202, 369);
-    ui.pointerMoved(229, 369);
+    ui.pointerMoved(240, 369);
+    ui.press(240, 369);
+    ui.pointerMoved(268, 369);
     const sent = taken(&ui, &buf);
     try testing.expect(sent.len >= 2 and sent[sent.len - 1].volume >= 48 and sent[sent.len - 1].volume <= 52);
     // A drag off the panel keeps it open; let go there, it closes.
-    ui.pointerMoved(229, 250);
+    ui.pointerMoved(268, 250);
     try testing.expect(ui.panelOpen());
-    ui.release(229, 250);
+    ui.release(268, 250);
     try testing.expect(!ui.panelOpen());
     // Onto the seek bar from the panel closes it too, and so does leaving the window.
     ui.pointerMoved(326, 414);
-    ui.pointerMoved(202, 369);
+    ui.pointerMoved(240, 369);
     ui.pointerMoved(199, 414);
     try testing.expect(!ui.panelOpen());
     ui.pointerMoved(326, 414);
@@ -1573,13 +1566,10 @@ test "the speaker opens the volume panel, and the volume follows a drag in it" {
     try testing.expect(!ui.panelOpen());
 }
 
-test "at 100% the knob leaves the number clear" {
-    const fonts_mod = @import("fonts.zig");
-    var used: fonts_mod.Used = undefined;
-    const fonts = fonts_mod.load(&used);
-    const w = Canvas.measure(&fonts, .figures, panel_number_size, 0, "100%");
-    const knob_right = volume_slider.x + volume_slider.w;
-    try testing.expect(panel_x + panel_w - 12 - w - knob_right >= 8);
+test "the volume knob has the same space at both ends of its panel as above and below" {
+    const above = (panel_h - thumb) / 2;
+    try testing.expectEqual(above, volume_slider.x - panel_x);
+    try testing.expectEqual(above, panel_x + panel_w - volume_slider.x - volume_slider.w);
 }
 
 test "pulling on nothing, or on the ring, moves the window" {
@@ -1712,7 +1702,7 @@ test "the wheel over the speaker turns the volume, 5% a notch, with the panel sh
     ui.wheel(326, 414, -10, 0);
     try testing.expectEqualDeep(@as([]const link.Request, &.{.{ .volume = 50 }}), taken(&ui, &buf));
     // Over the open panel too; over the ring not, and a part notch is forgotten there.
-    ui.wheel(202, 369, 15, 120);
+    ui.wheel(240, 369, 15, 120);
     try testing.expectEqualDeep(@as([]const link.Request, &.{.{ .volume = 45 }}), taken(&ui, &buf));
     ui.wheel(326, 414, -60, -60);
     ui.wheel(220, 150, -60, -60);
@@ -2238,66 +2228,6 @@ test "the speaker draws at every volume: a cross when off, then one, two and thr
             // Each wave adds ink.
             if (i >= 2) try testing.expect(right > last);
             last = right;
-        }
-    }
-}
-
-test "the volume number sits centred on the slider line at every scale" {
-    const fonts_mod = @import("fonts.zig");
-    var used: fonts_mod.Used = undefined;
-    const fonts = fonts_mod.load(&used);
-    var painter: canvas_mod.TestPainter = undefined;
-    try painter.init(&fonts);
-    defer painter.deinit();
-    const pixels = try testing.allocator.alloc(u32, test_w * 3 * test_h * 3);
-    defer testing.allocator.free(pixels);
-    const ring = try testing.allocator.alloc(u32, 300 * 300);
-    defer testing.allocator.free(ring);
-    @memset(ring, ground.pixel());
-    var ui = rainUi(.playing);
-    for ([_]u8{ 5, 45, 100 }) |volume| {
-        ui.receive(.{ .status = .{ .playback = .playing, .seconds = 60, .total = 28_813, .volume = volume } });
-        ui.pointerMoved(speaker_x + speaker_size / 2, row_mid);
-        try testing.expect(ui.panelOpen());
-        for ([_]f32{ 1, 1.25, 2, 3 }) |scale| {
-            const w: usize = @intFromFloat(width * scale);
-            const h: usize = @intFromFloat(height * scale);
-            var c: Canvas = .init(pixels[0 .. w * h], w, h, .{ .per120 = @intFromFloat(@round(scale * 120)) }, &painter.renderer);
-            ui.draw(&c, &fonts, ring, 300);
-            // The rows the number inks, between the slider's end and the panel's right edge.
-            const x0: usize = @intFromFloat((panel_bar_right + 8) * scale);
-            const x1: usize = @intFromFloat((panel_x + panel_w - 4) * scale);
-            const y0: usize = @intFromFloat((panel_y + 2) * scale);
-            const y1: usize = @intFromFloat((panel_y + panel_h - 2) * scale);
-            var top: ?usize = null;
-            var bottom: usize = 0;
-            for (y0..y1) |y| for (x0..x1) |x| {
-                const p = pixels[y * w + x];
-                const g = panel_ground.pixel();
-                var diff: u32 = 0;
-                inline for (.{ 0, 8, 16 }) |shift| {
-                    const a: i32 = @intCast((p >> shift) & 0xff);
-                    const b: i32 = @intCast((g >> shift) & 0xff);
-                    diff += @abs(a - b);
-                }
-                if (diff > 24) {
-                    if (top == null) top = y;
-                    bottom = y + 1;
-                }
-            };
-            const middle = (@as(f32, @floatFromInt(top.?)) + @as(f32, @floatFromInt(bottom))) / 2;
-            // The track's rows near its right end (the knob's, at 100%; both centre on the line).
-            const tx: usize = @intFromFloat((panel_bar_right - 3) * scale);
-            var track_top: ?usize = null;
-            var track_bottom: usize = 0;
-            for (y0..y1) |y| if (pixels[y * w + tx] != panel_ground.pixel()) {
-                if (track_top == null) track_top = y;
-                track_bottom = y + 1;
-            };
-            const line = (@as(f32, @floatFromInt(track_top.?)) + @as(f32, @floatFromInt(track_bottom))) / 2;
-            // Exact when the two heights share their parity; else half a device pixel is the best there is.
-            try testing.expect(@abs(middle - line) <= 0.5);
-            try testing.expect(@abs(line - panel_mid * scale) <= 0.5);
         }
     }
 }

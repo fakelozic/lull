@@ -242,21 +242,21 @@ def main():
     time.sleep(0.3)
     panel = d.shot()[y0:y0 + H, x0:x0 + W]
     desk.save_png(panel, OUT / "window-volume.png")
-    check("pointing at the speaker opens the volume panel", np.all(panel[360:378, 166:170] == PANEL_GROUND, axis=2).all())
+    check("pointing at the speaker opens the volume panel", np.all(panel[360:378, 195:199] == PANEL_GROUND, axis=2).all())
     # A slanted way up to the slider's middle crosses the seek bar's end, and the panel stays open.
     for i in range(1, 9):
-        d.move(*at(326 + (229 - 326) * i / 8, 414 + (369 - 414) * i / 8))
+        d.move(*at(326 + (268 - 326) * i / 8, 414 + (369 - 414) * i / 8))
         time.sleep(0.03)
     time.sleep(0.3)
     check("a slanted way from the speaker to the slider keeps it open",
-          np.all(d.shot()[y0 + 360:y0 + 378, x0 + 166:x0 + 170] == PANEL_GROUND, axis=2).all())
-    d.drag(*at(192, 369), *at(229, 369))
+          np.all(d.shot()[y0 + 360:y0 + 378, x0 + 195:x0 + 199] == PANEL_GROUND, axis=2).all())
+    d.drag(*at(240, 369), *at(268, 369))
     check("dragging volume sets it", wait_for(lambda: 0.47 <= prop("Volume") <= 0.53, 3), f"{prop('Volume'):.2f}")
     # The wheel over the speaker turns it 5% a notch, the panel showing.
     d.move(*at(120, 340))
     time.sleep(0.4)
     closed = d.shot()[y0:y0 + H, x0:x0 + W]
-    check("the panel closes when the pointer leaves", not np.all(closed[360:378, 166:170] == PANEL_GROUND, axis=2).any())
+    check("the panel closes when the pointer leaves", not np.all(closed[360:378, 195:199] == PANEL_GROUND, axis=2).any())
     before = prop("Volume")
     d.move(*at(326, 414))
     time.sleep(0.1)
@@ -265,13 +265,13 @@ def main():
           f"{before:.2f} to {prop('Volume'):.2f}")
     d.wheel(1)
     check("and quieter", wait_for(lambda: abs(prop("Volume") - before - 0.05) < 0.001, 3), f"{prop('Volume'):.2f}")
-    # All the way up, the knob leaves "100%" clear.
-    d.drag(*at(229, 369), *at(300, 369))
-    check("dragged to the end it is 100%", wait_for(lambda: prop("Volume") > 0.999, 3), f"{prop('Volume'):.2f}")
+    # The slider reaches both ends.
+    d.drag(*at(268, 369), *at(342, 369))
+    check("dragged to the end it is all the way up", wait_for(lambda: prop("Volume") > 0.999, 3), f"{prop('Volume'):.2f}")
     time.sleep(0.3)
-    full = d.shot()[y0:y0 + H, x0:x0 + W]
-    desk.save_png(full, OUT / "window-volume-full.png")
-    check("a gap between the knob and the number at 100%", np.all(full[362:376, 289:295] == PANEL_GROUND, axis=2).all())
+    desk.save_png(d.shot()[y0:y0 + H, x0:x0 + W], OUT / "window-volume-full.png")
+    d.drag(*at(327, 369), *at(195, 369))
+    check("and to the other end silent", wait_for(lambda: prop("Volume") < 0.001, 3), f"{prop('Volume'):.2f}")
     set_prop("Volume", GLib.Variant("d", 0.5))
     d.move(*at(120, 340))
     time.sleep(0.3)
