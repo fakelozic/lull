@@ -24,8 +24,9 @@ pub const Colour = struct {
         };
     }
 
-    pub fn rgb(c: [3]u8) Colour {
-        return hex(@as(u24, c[0]) << 16 | @as(u24, c[1]) << 8 | c[2]);
+    /// zui's colour, without its alpha.
+    pub fn of(c: draw.Color) Colour {
+        return .{ .r = c.r, .g = c.g, .b = c.b };
     }
 
     /// Slint's `brighter`: HSV value times 1 + factor, kept in range.

@@ -29,8 +29,8 @@ PLAYER = "org.mpris.MediaPlayer2.Player"
 RAIN = "/sandbox/home/Music/lull/Rain on Window with Thunder (8h).opus"
 TIMER_COPY = pathlib.Path("/sandbox/run/lull-timer")
 SLOTS = pathlib.Path("/sandbox/state/lull/slots")
-FOCUS_ORANGE = (254, 128, 25)
-PANEL_GROUND = (0x11, 0x16, 0x12)
+FOCUS_ORANGE = (255, 128, 69)
+PANEL_GROUND = (0x1a, 0x1c, 0x25)
 # The window, in logical pixels.
 W, H = 360, 470
 results = []
@@ -278,7 +278,7 @@ def main():
 
     # No title bar: a pull on nothing, or on the ring, moves the window. Its corners are cut.
     corner = d.shot()[y0:y0 + 2, x0:x0 + 2]
-    check("the corners are round", not np.all(corner == (9, 13, 10), axis=2).any())
+    check("the corners are round", not np.all(corner == (16, 17, 22), axis=2).any())
     for what, (px, py), (dx, dy) in (("under the seek bar", (200, 456), (90, -60)), ("on the ring", (180, 168), (-90, 60))):
         before, playing = (x0, y0), prop("PlaybackStatus")
         d.drag(*at(px, py), x0 + px + dx, y0 + py + dy)
@@ -294,13 +294,25 @@ def main():
     sheet = d.shot()[y0:y0 + H, x0:x0 + W]
     desk.save_png(sheet, OUT / "window-sheet.png")
     # Below the ring, right of it: the list's panel when it is open, the bare ground when not.
-    ground = (9, 13, 10)
+    ground = (16, 17, 22)
     raised = not np.all(sheet[272:284, 334:344] == ground, axis=2).any()
     check("Sounds opens the list", raised)
     d.key(1)  # Escape
     time.sleep(0.4)
     closed = np.all(d.shot()[y0 + 272:y0 + 284, x0 + 334:x0 + 344] == ground, axis=2).all()
     check("Escape closes it", closed)
+
+    # The desktop turns light while the window is open, and dark again.
+    colours = pathlib.Path.home() / ".config/kdeglobals"
+    dark = colours.read_text()
+    for name, text, want in (("light", "[Colors:Window]\nBackgroundNormal=239,240,241\n", (0xF1, 0xF3, 0xF8)), ("dark", dark, ground)):
+        written = colours.with_suffix(".new")
+        written.write_text(text)
+        written.rename(colours)
+        time.sleep(0.6)
+        now = d.shot()[y0:y0 + H, x0:x0 + W]
+        desk.save_png(now, OUT / f"window-turned-{name}.png")
+        check(f"the window follows the desktop to {name}", np.all(now[272:284, 334:344] == want, axis=2).all())
 
     # The Timer: the pill opens the drawer, a row's Play starts it, and the sound follows.
     d.click(*at(300, 33))

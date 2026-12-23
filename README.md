@@ -77,7 +77,7 @@ Where there is no tray, closing the window quits.
 
 ## The focus timer
 **Timer ▾** at the top right opens the drawer: three slots of focus and break minutes (1 to 999), each with its own Play, saved as you type.
-A running timer shows its time in that pill and in a small glass that floats at the top of the screen, over every window. Clicks pass through the glass, except while lull's window is open: then it can be dragged, and it remembers its place on each monitor. It follows Plasma's light or dark colours.
+A running timer shows its time in that pill and in a small glass that floats at the top of the screen, over every window. Clicks pass through the glass, except while lull's window is open: then it can be dragged, and it remembers its place on each monitor. The glass and the window follow Plasma's light or dark colours.
 When a focus ends, a chime plays and a popup says so for 2 seconds. The break's end does the same, and the timer stops.
 
 **Link sound** (on unless you turn it off): starting a focus plays the sound, pausing or resuming the focus pauses or resumes it, and the break pauses it. What you play or pause by hand counts until the timer's next step. Stop leaves the sound as it is.

@@ -252,7 +252,7 @@ test {
     _ = @import("keys.zig");
     _ = @import("app.zig");
     _ = @import("link.zig");
-    _ = @import("visual/colour.zig");
+    _ = @import("window/look.zig");
     _ = @import("visual/ripples.zig");
     _ = @import("audio/spectrum.zig");
     _ = @import("window/canvas.zig");

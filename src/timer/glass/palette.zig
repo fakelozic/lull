@@ -31,34 +31,32 @@ pub const Palette = struct {
     accent: Colour,
 };
 
-const orange: u24 = 0xfe8019;
-const ink: u24 = 0x17191a;
-const cream: u24 = 0xebdbb2;
+const ink: u24 = 0x101116;
+const pale: u24 = 0xf4f5fb;
 
-/// The colours for a state. Without blur the body is nearly solid, so the time still reads.
+/// The colours for a state: the window's (window/look.zig), a focus orange and a break blue. Without
+/// blur the body is nearly solid, so the time still reads.
 pub fn palette(look: Look, phase: Phase, paused: bool, frosted: bool) Palette {
+    const smoked = look == .smoked;
     const accent: u24 = if (paused)
-        (if (look == .smoked) 0xfabd2f else 0xb57614)
+        (if (smoked) 0xc9cbd7 else 0x5d6476)
     else switch (phase) {
-        .focus => orange,
-        .rest => if (look == .smoked) 0x8ec07c else 0x427b58,
+        .focus => if (smoked) 0xff8045 else 0xd0440f,
+        .rest => if (smoked) 0x8697ff else 0x364ddc,
     };
-    return switch (look) {
-        .smoked => .{
-            .body = .init(ink, if (frosted) 0.50 else 0.88),
-            .text = .init(cream, 1.0),
-            .outline = .init(ink, 1.0),
-            .border = .init(cream, 0.22),
-            .border_width = 1.0,
-            .accent = .init(accent, 1.0),
-        },
-        .light => .{
-            .body = .init(0xfbf1c7, if (frosted) 0.45 else 0.88),
-            .text = .init(ink, 1.0),
-            .outline = null,
-            .border = .init(0xffffff, 0.24),
-            .border_width = 1.0,
-            .accent = .init(accent, 1.0),
-        },
+    return if (smoked) .{
+        .body = .init(ink, if (frosted) 0.50 else 0.88),
+        .text = .init(pale, 1.0),
+        .outline = .init(ink, 1.0),
+        .border = .init(pale, 0.22),
+        .border_width = 1.0,
+        .accent = .init(accent, 1.0),
+    } else .{
+        .body = .init(0xf1f3f8, if (frosted) 0.45 else 0.88),
+        .text = .init(0x151720, 1.0),
+        .outline = null,
+        .border = .init(0xffffff, 0.24),
+        .border_width = 1.0,
+        .accent = .init(accent, 1.0),
     };
 }

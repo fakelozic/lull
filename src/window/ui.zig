@@ -1,8 +1,8 @@
 //! The window's controls: layout, drawing, pointer and keys. No display and no socket, so tests can
 //! drive it. A press shows at once; snapshots older than the last press are ignored until it is answered.
 //!
-//! The layout and colours are the Rust lull's Slint files (ui/theme.slint, app.slint, controls.slint,
-//! sounds.slint), value for value. The Timer pill and drawer are lull's own, in the same style.
+//! The layout is the Rust lull's Slint files (ui/app.slint, controls.slint, sounds.slint), value for value.
+//! The Timer pill and drawer are lull's own, in the same style. The colours are in look.zig.
 
 const std = @import("std");
 const link = @import("../link.zig");
@@ -14,26 +14,12 @@ const draw_mod = @import("zui").draw;
 const plan = @import("../timer/plan.zig");
 const fields = @import("../timer/fields.zig");
 
+const look = @import("look.zig");
+
 const Canvas = canvas_mod.Canvas;
 const Colour = canvas_mod.Colour;
 const Fonts = canvas_mod.Fonts;
 const Rect = canvas_mod.Rect;
-
-// ---- theme.slint ----
-const ground = Colour.hex(0x090d0a);
-const ink = Colour.hex(0xf2f6ec);
-const quiet = Colour.hex(0xb8c2ac);
-const track_colour = Colour.hex(0x262a26);
-const raised = Colour.hex(0x141a15);
-const row_colour = Colour.hex(0x202820);
-const row_hover = Colour.hex(0x29332a);
-const edge = Colour.hex(0x2e3826);
-const on_tone = Colour.hex(0x080b07);
-const white = Colour.hex(0xffffff);
-// The floating glass's colours: a focus, a break, and either paused.
-const focus_colour = Colour.hex(0xfe8019);
-const break_colour = Colour.hex(0x8ec07c);
-const paused_colour = Colour.hex(0xfabd2f);
 
 const title_size: f32 = 30;
 const mark_size: f32 = 18;
@@ -90,13 +76,10 @@ const panel_h: f32 = 34;
 const panel_mid: f32 = panel_y + panel_h / 2;
 const panel_bar_left: f32 = panel_x + 17;
 const panel_bar_right: f32 = panel_x + panel_w - 17;
-const panel_ground = Colour.hex(0x111612);
-const panel_edge = Colour.hex(0x1d231e);
-const panel_track = Colour.hex(0x232823);
-const panel_knob = Colour.hex(0xdfe4d9);
 const folder_face: canvas_mod.Face = .strong;
-const folder_colour = ink;
 const sheet_bottom: f32 = 300;
+/// How tall the line in front of the open sound is.
+const mark: f32 = 26;
 const sheet_rows: usize = 4;
 const pitch: f32 = row_height + s1;
 
@@ -132,8 +115,6 @@ const button_top: f32 = 190;
 const button_w: f32 = (pane_w - s3) / 2;
 const hint_top: f32 = 250;
 
-/// What the Rust window starts with, before the ring sets it.
-pub const first_tone = Colour.hex(0x98bc66);
 /// The most rows kept, as the sound process sends at most 200.
 const most_rows = 200;
 
@@ -246,9 +227,9 @@ fn clockText(buf: *[16]u8, seconds: u32) []const u8 {
     return std.fmt.bufPrint(buf, "{d:0>2}:{d:0>2}", .{ seconds / 60, seconds % 60 }) catch unreachable;
 }
 
-fn phaseColour(t: link.Timer) Colour {
-    if (t.paused) return paused_colour;
-    return if (t.phase == .focus) focus_colour else break_colour;
+fn phaseColour(p: *const look.Palette, t: link.Timer) Colour {
+    if (t.paused) return p.paused;
+    return if (t.phase == .focus) p.hot else p.rest;
 }
 
 const Row = struct {
@@ -355,7 +336,8 @@ pub const Ui = struct {
     /// wheel sends parts), and a touchpad's in pixels.
     wheel_steps: i32 = 0,
     wheel_px: f32 = 0,
-    tone: Colour = first_tone,
+    /// Dark or light, as the desktop is.
+    pal: *const look.Palette = &look.dark,
     ctrl: bool = false,
     shift: bool = false,
 
@@ -1044,24 +1026,24 @@ pub const Ui = struct {
 
     /// Draws everything inside the canvas's clip. `ring` is the ring's latest frame.
     pub fn draw(self: *const Ui, c: *Canvas, fonts: *const Fonts, ring: []const u32, ring_side: usize) void {
-        c.fill(ground);
+        c.fill(self.pal.ground);
         c.image(ring_left, ring_top, ring_size, ring, ring_side);
         // lull's name is lowercase everywhere it is shown.
-        _ = c.text(fonts, .display, mark_size, s6, mark_top, quiet, "lull", null, s1);
+        _ = c.text(fonts, .display, mark_size, s6, mark_top, self.pal.quiet, "lull", null, s1);
         var upper: [256]u8 = undefined;
         var detail_buf: [256]u8 = undefined;
         const lines = view.lines(self.status, self.name[0..self.name_len], &detail_buf);
         const heading = upperAscii(&upper, lines.heading);
-        _ = c.text(fonts, .display, title_size, s6, title_top, ink, heading, width - s6 - s3 - sounds_width, 0);
-        _ = c.text(fonts, .body, body_size, s6, detail_top, if (lines.alert) ink else quiet, lines.detail, width - 2 * s6, 0);
+        _ = c.text(fonts, .display, title_size, s6, title_top, self.pal.ink, heading, width - s6 - s3 - sounds_width, 0);
+        _ = c.text(fonts, .body, body_size, s6, detail_top, if (lines.alert) self.pal.ink else self.pal.quiet, lines.detail, width - 2 * s6, 0);
         self.drawSoundsButton(c, fonts);
         self.drawSlider(c, seek_slider, self.seekShown(), self.status.total, self.hasSound(), self.focus == .seek, self.hover.eql(.seek) or self.seek.active);
         if (self.hasSound()) {
             var buf: [24]u8 = undefined;
-            _ = c.text(fonts, .figures, time_size, bar_left, time_top, if (self.seek.active) ink else quiet, timecode.format(&buf, self.seekShown()), null, 0);
+            _ = c.text(fonts, .figures, time_size, bar_left, time_top, if (self.seek.active) self.pal.ink else self.pal.quiet, timecode.format(&buf, self.seekShown()), null, 0);
             const total = timecode.format(&buf, self.status.total);
             const w = Canvas.measure(fonts, .figures, time_size, 0, total);
-            _ = c.text(fonts, .figures, time_size, bar_right - w, time_top, quiet, total, null, 0);
+            _ = c.text(fonts, .figures, time_size, bar_right - w, time_top, self.pal.quiet, total, null, 0);
         }
         self.drawPlay(c);
         self.drawSpeaker(c);
@@ -1079,9 +1061,9 @@ pub const Ui = struct {
 
     /// "Timer ▾" when idle, the time left when one runs.
     fn drawPill(self: *const Ui, c: *Canvas, fonts: *const Fonts) void {
-        if (self.keyboard and self.focus == .timer) c.box(pill_x, pill_y, pill_w, hit, radius_small, ink, focus_width);
+        if (self.keyboard and self.focus == .timer) c.box(pill_x, pill_y, pill_w, hit, radius_small, self.pal.ink, focus_width);
         const lit = self.hover.eql(.timer) or self.drawer_open;
-        const colour = if (lit) ink else quiet;
+        const colour = if (lit) self.pal.ink else self.pal.quiet;
         const ax = pill_x + pill_w - s3 - 10;
         drawChevron(c, ax, pill_y + (hit - 6) / 2, self.drawer_open, colour);
         switch (self.timer) {
@@ -1090,26 +1072,26 @@ pub const Ui = struct {
                 const lh = Canvas.lineHeight(fonts, .body, label_size);
                 const tx = ax - 2 * s2 - tw;
                 _ = c.text(fonts, .body, label_size, tx, pill_y + (hit - lh) / 2, colour, "Timer", null, 0);
-                c.box(tx - s2 - square, pill_y + (hit - square) / 2, square, square, 1.5, quiet, 0);
+                c.box(tx - s2 - square, pill_y + (hit - square) / 2, square, square, 1.5, self.pal.quiet, 0);
             },
             .on => |t| {
-                const tint = phaseColour(t);
+                const tint = phaseColour(self.pal, t);
                 const line_y = pill_y + (hit - pill_line) / 2;
-                c.box(pill_x + s1, line_y, pill_w - 2 * s1, pill_line, pill_line / 2, tint.mix(ground, if (lit) 0.2 else 0.5), 1.5);
+                c.box(pill_x + s1, line_y, pill_w - 2 * s1, pill_line, pill_line / 2, tint.mix(self.pal.ground, if (lit) 0.2 else 0.5), 1.5);
                 var buf: [16]u8 = undefined;
                 const time = clockText(&buf, t.seconds);
                 const tw = Canvas.measure(fonts, .figures, label_size, 0, time);
                 const lh = Canvas.lineHeight(fonts, .figures, label_size);
                 const tx = ax - s2 - tw;
-                _ = c.text(fonts, .figures, label_size, tx, pill_y + (hit - lh) / 2, ink, time, null, 0);
+                _ = c.text(fonts, .figures, label_size, tx, pill_y + (hit - lh) / 2, self.pal.ink, time, null, 0);
                 c.box(tx - s2 - square, pill_y + (hit - square) / 2, square, square, 1.5, tint, 0);
             },
         }
     }
 
     fn drawDrawer(self: *const Ui, c: *Canvas, fonts: *const Fonts) void {
-        c.box(drawer_x, drawer_top, drawer_w, drawer_h, radius, edge, 0);
-        c.box(drawer_x + 1, drawer_top + 1, drawer_w - 2, drawer_h - 2, radius - 1, raised, 0);
+        c.box(drawer_x, drawer_top, drawer_w, drawer_h, radius, self.pal.edge, 0);
+        c.box(drawer_x + 1, drawer_top + 1, drawer_w - 2, drawer_h - 2, radius - 1, self.pal.raised, 0);
         switch (self.timer) {
             .off => self.drawSlots(c, fonts),
             .on => |t| self.drawRunning(c, fonts, t),
@@ -1117,8 +1099,8 @@ pub const Ui = struct {
     }
 
     fn drawSlots(self: *const Ui, c: *Canvas, fonts: *const Fonts) void {
-        _ = c.text(fonts, .body, label_size, pane_x, heading_top, quiet, "Focus", null, 0);
-        _ = c.text(fonts, .body, label_size, pane_x + field_w + s3, heading_top, quiet, "Break", null, 0);
+        _ = c.text(fonts, .body, label_size, pane_x, heading_top, self.pal.quiet, "Focus", null, 0);
+        _ = c.text(fonts, .body, label_size, pane_x + field_w + s3, heading_top, self.pal.quiet, "Break", null, 0);
         for (0..6) |i| self.drawField(c, fonts, @intCast(i));
         for (0..3) |i| {
             const row: u8 = @intCast(i);
@@ -1127,26 +1109,26 @@ pub const Ui = struct {
             const d = start_w;
             const top = row_top;
             const x = startX();
-            if (self.keyboard and self.focus.eql(.{ .start = row })) c.box(x - s1, top - s1, d + 2 * s1, d + 2 * s1, d / 2 + s1, ink, focus_width);
+            if (self.keyboard and self.focus.eql(.{ .start = row })) c.box(x - s1, top - s1, d + 2 * s1, d + 2 * s1, d / 2 + s1, self.pal.ink, focus_width);
             const down = self.pressed.eql(.{ .start = row }) and self.hover.eql(.{ .start = row });
-            const fill = if (down) focus_colour.darker(0.18) else if (self.hover.eql(.{ .start = row })) focus_colour.brighter(0.10) else focus_colour;
+            const fill = if (down) self.pal.hot.darker(0.18) else if (self.hover.eql(.{ .start = row })) self.pal.hot.brighter(0.10) else self.pal.hot;
             c.box(x, top, d, d, d / 2, fill, 0);
             // The player's icon at the player's proportion (26 in 64).
             const icon = 16;
             const triangle = [_][2]f32{ .{ 7, 3 }, .{ 21, 12 }, .{ 7, 21 } };
-            c.path(x + (d - icon) / 2, top + (d - icon) / 2, icon, icon, 24, 24, &.{&triangle}, on_tone);
+            c.path(x + (d - icon) / 2, top + (d - icon) / 2, icon, icon, 24, 24, &.{&triangle}, self.pal.on_hot);
         }
         // The link: a switch on a row of its own.
         const linked = self.timer_plan.link_sound;
-        if (self.keyboard and self.focus == .link) c.box(pane_x - s1, link_top, pane_w + 2 * s1, hit, radius_small, ink, focus_width);
+        if (self.keyboard and self.focus == .link) c.box(pane_x - s1, link_top, pane_w + 2 * s1, hit, radius_small, self.pal.ink, focus_width);
         const lit = self.hover.eql(.link);
-        _ = c.text(fonts, .body, label_size, pane_x, link_top + s1, if (lit) white else ink, "Link sound", null, 0);
-        _ = c.text(fonts, .body, time_size, pane_x, link_top + s1 + 20, quiet, "Play focus \u{00b7} pause break", pane_w - switch_w - s3, 0);
+        _ = c.text(fonts, .body, label_size, pane_x, link_top + s1, if (lit) self.pal.lit else self.pal.ink, "Link sound", null, 0);
+        _ = c.text(fonts, .body, time_size, pane_x, link_top + s1 + 20, self.pal.quiet, "Play focus \u{00b7} pause break", pane_w - switch_w - s3, 0);
         const sx = pane_x + pane_w - switch_w;
         const sy = link_top + (hit - switch_h) / 2;
-        c.box(sx, sy, switch_w, switch_h, switch_h / 2, if (linked) focus_colour else track_colour, 0);
+        c.box(sx, sy, switch_w, switch_h, switch_h / 2, if (linked) self.pal.hot else self.pal.track, 0);
         const knob = switch_h - 2 * 3;
-        c.box(if (linked) sx + switch_w - 3 - knob else sx + 3, sy + 3, knob, knob, knob / 2, if (linked) on_tone else quiet, 0);
+        c.box(if (linked) sx + switch_w - 3 - knob else sx + 3, sy + 3, knob, knob, knob / 2, if (linked) self.pal.on_hot else self.pal.quiet, 0);
     }
 
     fn drawField(self: *const Ui, c: *Canvas, fonts: *const Fonts, index: u8) void {
@@ -1154,8 +1136,8 @@ pub const Ui = struct {
         const text = &self.typed[index / 2][index % 2];
         const focused = self.focus.eql(.{ .field = index });
         const hovered = self.hover.eql(.{ .field = index });
-        c.box(at[0], at[1], field_w, field_h, radius_small, if (focused) ink else edge, if (focused) focus_width else 1);
-        c.box(at[0] + 2, at[1] + 2, field_w - 4, field_h - 4, radius_small - 2, if (hovered and !focused) row_hover else row_colour, 0);
+        c.box(at[0], at[1], field_w, field_h, radius_small, if (focused) self.pal.ink else self.pal.edge, if (focused) focus_width else 1);
+        c.box(at[0] + 2, at[1] + 2, field_w - 4, field_h - 4, radius_small - 2, if (hovered and !focused) self.pal.field_hover else self.pal.field, 0);
         const size = body_size;
         const lh = Canvas.lineHeight(fonts, .figures, size);
         const tx = at[0] + s3;
@@ -1165,57 +1147,57 @@ pub const Ui = struct {
             const r = self.caret.range();
             const x0 = tx + Canvas.measure(fonts, .figures, size, 0, shown[0..r[0]]);
             const x1 = tx + Canvas.measure(fonts, .figures, size, 0, shown[0..r[1]]);
-            c.box(x0, ty, x1 - x0, lh, 2, focus_colour.mix(row_colour, 0.55), 0);
+            c.box(x0, ty, x1 - x0, lh, 2, self.pal.hot.mix(self.pal.field, 0.55), 0);
         }
-        _ = c.text(fonts, .figures, size, tx, ty, if (fields.valid(shown)) ink else quiet, shown, null, 0);
+        _ = c.text(fonts, .figures, size, tx, ty, if (fields.valid(shown)) self.pal.ink else self.pal.quiet, shown, null, 0);
         if (focused and !self.caret.selected()) {
             const cx = tx + Canvas.measure(fonts, .figures, size, 0, shown[0..@min(self.caret.at, text.len)]);
-            c.box(cx, ty + 2, 2, lh - 4, 0, ink, 0);
+            c.box(cx, ty + 2, 2, lh - 4, 0, self.pal.ink, 0);
         }
         const unit = "min";
         const uw = Canvas.measure(fonts, .body, time_size, 0, unit);
         const ulh = Canvas.lineHeight(fonts, .body, time_size);
-        _ = c.text(fonts, .body, time_size, at[0] + field_w - s3 - uw, at[1] + (field_h - ulh) / 2, quiet, unit, null, 0);
+        _ = c.text(fonts, .body, time_size, at[0] + field_w - s3 - uw, at[1] + (field_h - ulh) / 2, self.pal.quiet, unit, null, 0);
     }
 
     fn drawRunning(self: *const Ui, c: *Canvas, fonts: *const Fonts, t: link.Timer) void {
-        const tint = phaseColour(t);
+        const tint = phaseColour(self.pal, t);
         const lh = Canvas.lineHeight(fonts, .body, body_size);
         c.box(pane_x, heading_top + (lh - square) / 2, square, square, 1.5, tint, 0);
         const label = if (t.paused) "Paused" else if (t.phase == .focus) "Focus" else "Break";
-        _ = c.text(fonts, .body, body_size, pane_x + square + s2, heading_top, ink, label, null, 0);
+        _ = c.text(fonts, .body, body_size, pane_x + square + s2, heading_top, self.pal.ink, label, null, 0);
         var then_buf: [32]u8 = undefined;
         const then = if (t.next) |minutes| std.fmt.bufPrint(&then_buf, "then {d} min break", .{minutes}) catch unreachable else "then stop";
         const thw = Canvas.measure(fonts, .body, label_size, 0, then);
         const thl = Canvas.lineHeight(fonts, .body, label_size);
-        _ = c.text(fonts, .body, label_size, pane_x + pane_w - thw, heading_top + (lh - thl) / 2, quiet, then, null, 0);
+        _ = c.text(fonts, .body, label_size, pane_x + pane_w - thw, heading_top + (lh - thl) / 2, self.pal.quiet, then, null, 0);
         var buf: [16]u8 = undefined;
         const time = clockText(&buf, t.seconds);
         const bw = Canvas.measure(fonts, .clock, big_size, 0, time);
-        _ = c.text(fonts, .clock, big_size, (width - bw) / 2, big_top, if (t.paused) quiet else ink, time, null, 0);
+        _ = c.text(fonts, .clock, big_size, (width - bw) / 2, big_top, if (t.paused) self.pal.quiet else self.pal.ink, time, null, 0);
         // How much of the phase has gone.
-        c.box(pane_x, bar_top, pane_w, line_width, line_width / 2, track_colour, 0);
+        c.box(pane_x, bar_top, pane_w, line_width, line_width / 2, self.pal.track, 0);
         const part: f32 = if (t.total > 0) std.math.clamp(1 - @as(f32, @floatFromInt(t.seconds)) / @as(f32, @floatFromInt(t.total)), 0, 1) else 0;
         if (part > 0) c.box(pane_x, bar_top, @max(pane_w * part, line_width), line_width, line_width / 2, tint, 0);
         self.drawButton(c, fonts, .pause, pane_x, if (t.paused) "Resume" else "Pause", tint);
         self.drawButton(c, fonts, .stop, pane_x + button_w + s3, "Stop", null);
         const hint_text = "Drag the floating timer to move it";
         const hw = Canvas.measure(fonts, .body, time_size, 0, hint_text);
-        _ = c.text(fonts, .body, time_size, @max(pane_x, pane_x + (pane_w - hw) / 2), hint_top, quiet, hint_text, pane_w, 0);
+        _ = c.text(fonts, .body, time_size, @max(pane_x, pane_x + (pane_w - hw) / 2), hint_top, self.pal.quiet, hint_text, pane_w, 0);
     }
 
     /// One of the two equal buttons. `tone` fills it; without one it is quiet.
     fn drawButton(self: *const Ui, c: *Canvas, fonts: *const Fonts, which: Hit, x: f32, label: []const u8, tone: ?Colour) void {
         const focus_now: Focus = if (which == .pause) .pause else .stop;
-        if (self.keyboard and self.focus.eql(focus_now)) c.box(x - s1, button_top - s1, button_w + 2 * s1, hit + 2 * s1, radius_small + s1, ink, focus_width);
+        if (self.keyboard and self.focus.eql(focus_now)) c.box(x - s1, button_top - s1, button_w + 2 * s1, hit + 2 * s1, radius_small + s1, self.pal.ink, focus_width);
         const hovered = self.hover.eql(which);
         const down = hovered and self.pressed.eql(which);
-        const base = tone orelse row_colour;
+        const base = tone orelse self.pal.field;
         const fill = if (down) base.darker(0.18) else if (hovered) base.brighter(if (tone == null) 0.3 else 0.1) else base;
         c.box(x, button_top, button_w, hit, radius_small, fill, 0);
         const tw = Canvas.measure(fonts, .body, body_size, 0, label);
         const lh = Canvas.lineHeight(fonts, .body, body_size);
-        _ = c.text(fonts, .body, body_size, x + (button_w - tw) / 2, button_top + (hit - lh) / 2, if (tone == null) ink else on_tone, label, null, 0);
+        _ = c.text(fonts, .body, body_size, x + (button_w - tw) / 2, button_top + (hit - lh) / 2, if (tone == null) self.pal.ink else self.pal.on_hot, label, null, 0);
     }
 
     /// What the timer's seconds paint: the pill, and the drawer while it is open.
@@ -1226,9 +1208,9 @@ pub const Ui = struct {
     }
 
     fn drawSoundsButton(self: *const Ui, c: *Canvas, fonts: *const Fonts) void {
-        if (self.keyboard and self.focus == .sounds) c.box(sounds_x, sounds_top, sounds_width, hit, radius_small, ink, focus_width);
+        if (self.keyboard and self.focus == .sounds) c.box(sounds_x, sounds_top, sounds_width, hit, radius_small, self.pal.ink, focus_width);
         const lit = self.hover.eql(.sounds) or self.sheet_open;
-        const colour = if (lit) ink else quiet;
+        const colour = if (lit) self.pal.ink else self.pal.quiet;
         const tw = Canvas.measure(fonts, .body, label_size, 0, "Sounds");
         const lh = Canvas.lineHeight(fonts, .body, label_size);
         _ = c.text(fonts, .body, label_size, sounds_x + sounds_width - s3 - 2 * s2 - tw, sounds_top + (hit - lh) / 2, colour, "Sounds", null, 0);
@@ -1236,12 +1218,12 @@ pub const Ui = struct {
     }
 
     fn drawSlider(self: *const Ui, c: *Canvas, s: Slider, value: u64, maximum: u64, enabled: bool, focused: bool, lit: bool) void {
-        if (self.keyboard and focused) c.box(s.x, s.y + (hit - s6) / 2, s.w, s6, radius_small, ink, focus_width);
+        if (self.keyboard and focused) c.box(s.x, s.y + (hit - s6) / 2, s.w, s6, radius_small, self.pal.ink, focus_width);
         const part: f32 = if (maximum > 0) std.math.clamp(@as(f32, @floatFromInt(value)) / @as(f32, @floatFromInt(maximum)), 0, 1) else 0;
         const line_y = s.y + (hit - line_width) / 2;
-        c.box(s.x + thumb / 2, line_y, s.span(), line_width, line_width / 2, track_colour, 0);
-        if (part > 0) c.box(s.x + thumb / 2, line_y, s.span() * part, line_width, line_width / 2, if (enabled) self.tone else track_colour, 0);
-        if (enabled) c.box(s.x + s.span() * part, s.y + (hit - thumb) / 2, thumb, thumb, thumb / 2, if (lit) white else ink, 0);
+        c.box(s.x + thumb / 2, line_y, s.span(), line_width, line_width / 2, self.pal.track, 0);
+        if (part > 0) c.box(s.x + thumb / 2, line_y, s.span() * part, line_width, line_width / 2, if (enabled) self.pal.hot else self.pal.track, 0);
+        if (enabled) c.box(s.x + s.span() * part, s.y + (hit - thumb) / 2, thumb, thumb, thumb / 2, if (lit) self.pal.lit else self.pal.ink, 0);
     }
 
     /// The speaker, with no wave at 0, one to half way, two above.
@@ -1257,7 +1239,7 @@ pub const Ui = struct {
         const cross_a = capsule(.{ 13.5, 9 }, .{ 19.5, 15 });
         const cross_b = capsule(.{ 13.5, 15 }, .{ 19.5, 9 });
         const shapes: []const []const [2]f32 = if (level == 0) &.{ &body, &cross_a, &cross_b } else if (level <= 33) &.{ &body, &low } else if (level <= 66) &.{ &body, &low, &mid } else &.{ &body, &low, &mid, &high };
-        c.path(speaker_x, row_mid - speaker_size / 2, speaker_size, speaker_size, 24, 24, shapes, if (lit) ink else quiet);
+        c.path(speaker_x, row_mid - speaker_size / 2, speaker_size, speaker_size, 24, 24, shapes, if (lit) self.pal.ink else self.pal.quiet);
     }
 
     const corner_steps = 4;
@@ -1345,31 +1327,31 @@ pub const Ui = struct {
 
     /// The volume panel: a flat box and the slider.
     fn drawPanel(self: *const Ui, c: *Canvas) void {
-        c.box(panel_x, panel_y, panel_w, panel_h, radius_small, panel_ground, 0);
-        c.box(panel_x, panel_y, panel_w, panel_h, radius_small, panel_edge, 1);
+        c.box(panel_x, panel_y, panel_w, panel_h, radius_small, self.pal.raised, 0);
+        c.box(panel_x, panel_y, panel_w, panel_h, radius_small, self.pal.edge, 1);
         const s = volume_slider;
         const value = self.volumeShown();
         const part = @as(f32, @floatFromInt(value)) / 100;
-        if (self.keyboard and self.focus == .volume) c.box(s.x, panel_mid - s6 / 2, s.w, s6, radius_small, ink, focus_width);
-        c.box(s.x + thumb / 2, panel_mid - line_width / 2, s.span(), line_width, line_width / 2, panel_track, 0);
-        if (part > 0) c.box(s.x + thumb / 2, panel_mid - line_width / 2, s.span() * part, line_width, line_width / 2, self.tone, 0);
+        if (self.keyboard and self.focus == .volume) c.box(s.x, panel_mid - s6 / 2, s.w, s6, radius_small, self.pal.ink, focus_width);
+        c.box(s.x + thumb / 2, panel_mid - line_width / 2, s.span(), line_width, line_width / 2, self.pal.track, 0);
+        if (part > 0) c.box(s.x + thumb / 2, panel_mid - line_width / 2, s.span() * part, line_width, line_width / 2, self.pal.hot, 0);
         const lit = self.hover.eql(.volume) or self.volume.active;
-        c.box(s.x + s.span() * part, panel_mid - thumb / 2, thumb, thumb, thumb / 2, if (lit) white else panel_knob, 0);
+        c.box(s.x + s.span() * part, panel_mid - thumb / 2, thumb, thumb, thumb / 2, if (lit) self.pal.lit else self.pal.ink, 0);
     }
 
     fn drawPlay(self: *const Ui, c: *Canvas) void {
         const enabled = self.hasSound();
         if (self.keyboard and self.focus == .play) {
             const ring = play_size + 2 * s1;
-            c.box(s6 - s1, play_top - s1, ring, ring, ring / 2, ink, focus_width);
+            c.box(s6 - s1, play_top - s1, ring, ring, ring / 2, self.pal.ink, focus_width);
         }
         const pressed = self.pressed.eql(.play) and self.hover.eql(.play);
-        const fill = if (!enabled) track_colour else if (pressed) self.tone.darker(0.18) else if (self.hover.eql(.play)) self.tone.brighter(0.10) else self.tone;
+        const fill = if (!enabled) self.pal.track else if (pressed) self.pal.hot.darker(0.18) else if (self.hover.eql(.play)) self.pal.hot.brighter(0.10) else self.pal.hot;
         c.box(s6, play_top, play_size, play_size, play_size / 2, fill, 0);
         const icon = 24.0;
         const ix = s6 + (play_size - icon) / 2;
         const iy = play_top + (play_size - icon) / 2;
-        const colour = if (enabled) on_tone else quiet;
+        const colour = if (enabled) self.pal.on_hot else self.pal.quiet;
         if (self.playing()) {
             const left = [_][2]f32{ .{ 6, 3 }, .{ 10, 3 }, .{ 10, 21 }, .{ 6, 21 } };
             const right = [_][2]f32{ .{ 14, 3 }, .{ 18, 3 }, .{ 18, 21 }, .{ 14, 21 } };
@@ -1383,11 +1365,11 @@ pub const Ui = struct {
     fn drawSheet(self: *const Ui, c: *Canvas, fonts: *const Fonts) void {
         const h = self.sheetHeight();
         const top = sheet_bottom - h;
-        c.box(sheet_x, top, sheet_w, h, radius, edge, 0);
-        c.box(sheet_x + 1, top + 1, sheet_w - 2, h - 2, radius - 1, raised, 0);
+        c.box(sheet_x, top, sheet_w, h, radius, self.pal.edge, 0);
+        c.box(sheet_x + 1, top + 1, sheet_w - 2, h - 2, radius - 1, self.pal.raised, 0);
         if (self.row_count == 0) {
             const lh = Canvas.lineHeight(fonts, .body, body_size);
-            _ = c.text(fonts, .body, body_size, sheet_x + 2 * s3 - s1, top + s2 + (hit - lh) / 2, ink, "No sounds yet", null, 0);
+            _ = c.text(fonts, .body, body_size, sheet_x + 2 * s3 - s1, top + s2 + (hit - lh) / 2, self.pal.ink, "No sounds yet", null, 0);
         }
         const rows_x = sheet_x + s2;
         const rows_y = top + s2;
@@ -1399,25 +1381,23 @@ pub const Ui = struct {
             const y = rows_y + @as(f32, @floatFromInt(index)) * pitch - self.scroll;
             if (y + row_height < rows_y or y > rows_y + rows_h) continue;
             const hovered = self.hover.eql(.{ .row = index }) and row.playable;
-            c.box(rows_x, y, rows_w, row_height, radius_small, if (hovered) row_hover else row_colour, 0);
-            if (self.keyboard and index == self.cursor) c.box(rows_x, y, rows_w, row_height, radius_small, ink, focus_width);
-            if (row.current) {
-                const check = [_][2]f32{ .{ 1, 5 }, .{ 4.5, 8.5 }, .{ 11, 1.5 } };
-                c.stroke(rows_x + s3, y + (row_height - 10) / 2, 12, 10, 12, 10, &check, 2, self.tone);
-            }
+            if (hovered or row.current) c.box(rows_x, y, rows_w, row_height, radius_small, if (row.current) self.pal.row_open else self.pal.row_hover, 0);
+            if (self.keyboard and index == self.cursor) c.box(rows_x, y, rows_w, row_height, radius_small, self.pal.ink, focus_width);
+            // The line in front says which one is open.
+            if (row.current) c.box(rows_x, y + (row_height - mark) / 2, 2, mark, 1, self.pal.hot, 0);
             const length = row.length[0..row.length_len];
             const lw = Canvas.measure(fonts, .body, label_size, 0, length);
             const llh = Canvas.lineHeight(fonts, .body, label_size);
-            _ = c.text(fonts, .body, label_size, rows_x + rows_w - s3 - lw, y + (row_height - llh) / 2, quiet, length, null, 0);
-            const text_x = 2 * s3 + s2;
+            _ = c.text(fonts, .body, label_size, rows_x + rows_w - s3 - lw, y + (row_height - llh) / 2, self.pal.quiet, length, null, 0);
+            const text_x = s3;
             const text_w = rows_w - text_x - lw - 2 * s3;
             const nlh = Canvas.lineHeight(fonts, .body, body_size);
             const has_detail = row.detail_len > 0;
             const name_y = if (has_detail) y + s1 else y + (row_height - nlh) / 2;
-            _ = c.text(fonts, .body, body_size, rows_x + text_x, name_y, if (row.playable) ink else quiet, row.title[0..row.title_len], text_w, 0);
+            _ = c.text(fonts, .body, body_size, rows_x + text_x, name_y, if (row.playable) self.pal.ink else self.pal.quiet, row.title[0..row.title_len], text_w, 0);
             if (has_detail) {
                 const dlh = Canvas.lineHeight(fonts, .body, time_size);
-                _ = c.text(fonts, .body, time_size, rows_x + text_x, y + row_height - dlh - s1, quiet, row.detail[0..row.detail_len], text_w, 0);
+                _ = c.text(fonts, .body, time_size, rows_x + text_x, y + row_height - dlh - s1, self.pal.quiet, row.detail[0..row.detail_len], text_w, 0);
             }
         }
         c.clip = saved_clip;
@@ -1428,22 +1408,13 @@ pub const Ui = struct {
         const flh = Canvas.lineHeight(fonts, .body, label_size);
         const fy = top + h - hit + s1 + (hit - s2 - flh) / 2;
         if (self.row_count == 0) {
-            _ = c.text(fonts, .body, label_size, sheet_x + inset, fy, quiet, "Add .opus files to ~/Music/lull.", fit, 0);
+            _ = c.text(fonts, .body, label_size, sheet_x + inset, fy, self.pal.quiet, "Add .opus files to ~/Music/lull.", fit, 0);
         } else {
             const folder = "~/Music/lull";
             const fw = @min(fit, Canvas.measure(fonts, folder_face, label_size, 0, folder));
-            _ = c.text(fonts, folder_face, label_size, sheet_x + sheet_w - inset - fw, fy, folder_colour, folder, fit, 0);
-            _ = c.text(fonts, .body, label_size, sheet_x + inset, fy, quiet, "Add more to", fit - fw - s6, 0);
+            _ = c.text(fonts, folder_face, label_size, sheet_x + sheet_w - inset - fw, fy, self.pal.ink, folder, fit, 0);
+            _ = c.text(fonts, .body, label_size, sheet_x + inset, fy, self.pal.quiet, "Add more to", fit - fw - s6, 0);
         }
-    }
-
-    /// The areas the accent colour paints, so a new tone redraws only those.
-    pub fn toneArea(self: *const Ui, c: *const Canvas) Rect {
-        var area = c.cover(s6 - s1, play_top - s1, play_size + 2 * s1, play_size + 2 * s1, 1);
-        area = area.join(c.cover(seek_slider.x, seek_slider.y, seek_slider.w, hit, 1));
-        area = area.join(c.cover(volume_slider.x, volume_slider.y, volume_slider.w, hit, 1));
-        if (self.sheet_open) area = area.join(c.cover(sheet_x, sheet_bottom - self.sheetHeight(), sheet_w, self.sheetHeight(), 1));
-        return area;
     }
 };
 
@@ -2005,12 +1976,12 @@ fn shot(ui: *const Ui, name: []const u8, ring: []const u32) !void {
     defer painter.deinit();
     var c: Canvas = .init(pixels, test_w, test_h, .one, &painter.renderer);
     ui.draw(&c, &fonts, ring, 300);
-    // The ground shows where nothing is drawn, and the play button is the tone.
-    try testing.expectEqual(ground.pixel(), pixels[460 * test_w + 200]);
-    try testing.expectEqual((if (ui.hasSound()) ui.tone else track_colour).pixel(), pixels[414 * test_w + 30]);
+    // The ground shows where nothing is drawn, and the play button is the orange.
+    try testing.expectEqual(ui.pal.ground.pixel(), pixels[460 * test_w + 200]);
+    try testing.expectEqual((if (ui.hasSound()) ui.pal.hot else ui.pal.track).pixel(), pixels[414 * test_w + 30]);
     const folder = std.mem.span(std.c.getenv("LULL_SHOTS") orelse return);
     var path_buf: [512]u8 = undefined;
-    const path = try std.fmt.bufPrintSentinel(&path_buf, "{s}/{s}.ppm", .{ folder, name }, 0);
+    const path = try std.fmt.bufPrintSentinel(&path_buf, "{s}/{s}{s}.ppm", .{ folder, name, if (ui.pal == &look.light) "-light" else "" }, 0);
     const fd = try sys.open(path, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true, .CLOEXEC = true }, 0o644);
     defer sys.close(fd);
     try sys.writeAll(fd, std.fmt.comptimePrint("P6\n{d} {d}\n255\n", .{ test_w, test_h }));
@@ -2037,7 +2008,7 @@ test "the list's hint ends where the lengths do" {
     defer testing.allocator.free(pixels);
     const ring = try testing.allocator.alloc(u32, 300 * 300);
     defer testing.allocator.free(ring);
-    @memset(ring, ground.pixel());
+    @memset(ring, look.dark.ground.pixel());
     var ui = rainUi(.paused);
     ui.showSheet(true);
     ui.receive(link.ToWindow.decode("M\t7\t5100\t0\tOcean Waves\t28813\t1\t" ++ rain).?);
@@ -2059,8 +2030,8 @@ test "the list's hint ends where the lengths do" {
         }
     }.of;
     // Inside the first row, clear of its corners; and the strip under the rows.
-    const length_end = right(pixels, top + s2 + 12, top + s2 + row_height - 12, sheet_x + sheet_w - s2 - 2, row_colour);
-    const hint_end = right(pixels, top + ui.sheetHeight() - hit + s1, top + ui.sheetHeight() - s2, sheet_x + sheet_w - 2, raised);
+    const length_end = right(pixels, top + s2 + 12, top + s2 + row_height - 12, sheet_x + sheet_w - s2 - 2, ui.pal.raised);
+    const hint_end = right(pixels, top + ui.sheetHeight() - hit + s1, top + ui.sheetHeight() - s2, sheet_x + sheet_w - 2, ui.pal.raised);
     try testing.expect(length_end > 0 and hint_end > 0);
     try testing.expect(@max(length_end, hint_end) - @min(length_end, hint_end) <= 1);
 }
@@ -2079,10 +2050,27 @@ test "the ring's picture fits its box exactly at every scale" {
 test "draws every state" {
     const ring = try testing.allocator.alloc(u32, 300 * 300);
     defer testing.allocator.free(ring);
-    @memset(ring, ground.pixel());
+    const ripples = @import("../visual/ripples.zig");
+    const painter = try testing.allocator.create(ripples.Ripples);
+    defer testing.allocator.destroy(painter);
+    for ([_]*const look.Palette{ &look.dark, &look.light }) |pal| {
+        painter.init(false);
+        painter.light = pal == &look.light;
+        // Quiet, then a while into rain with some thunder.
+        painter.paint(ring, 300);
+        try drawStates(pal, ring, .quiet);
+        painter.listen(.{ .bands = @splat(0.8), .bass = 0.6 });
+        for (0..150) |_| _ = painter.advance(0.04, true);
+        painter.paint(ring, 300);
+        try drawStates(pal, ring, .playing);
+    }
+}
+
+fn drawStates(pal: *const look.Palette, ring: []const u32, when: enum { quiet, playing }) !void {
     var ui = rainUi(.paused);
+    ui.pal = pal;
     ui.receive(.{ .status = .{ .playback = .paused, .seconds = 2840, .total = 28_813, .volume = 45 } });
-    try shot(&ui, "paused", ring);
+    if (when == .quiet) return shot(&ui, "paused", ring);
     ui.receive(.{ .status = .{ .playback = .playing, .seconds = 2846, .total = 28_813, .volume = 45 } });
     ui.keyboard = true;
     ui.focus = .play;
@@ -2096,12 +2084,13 @@ test "draws every state" {
     ui.receive(link.ToWindow.decode("M\t7\t5100\t0\tOcean Waves\t28813\t1\t" ++ rain ++ "\t0\t0\tBroken download\t2400\t0\tBrown noise\t600\t0\tFan (deep)").?);
     ui.pointerMoved(120, 185);
     try shot(&ui, "sheet", ring);
-    var empty: Ui = .{};
+    var empty: Ui = .{ .pal = pal };
     empty.receive(.{ .status = .{ .playback = .empty, .problem = .no_sounds } });
     try shot(&empty, "empty", ring);
     empty.showSheet(true);
     try shot(&empty, "empty-sheet", ring);
     var timer = rainUi(.playing);
+    timer.pal = pal;
     timer.receive(.{ .timer_state = .{ .on = focus_1500 } });
     try shot(&timer, "timer-pill", ring);
     timer.showDrawer(true);
@@ -2122,7 +2111,7 @@ test "the big digits draw at every scale" {
     defer testing.allocator.free(pixels);
     const ring = try testing.allocator.alloc(u32, 300 * 300);
     defer testing.allocator.free(ring);
-    @memset(ring, ground.pixel());
+    @memset(ring, look.dark.ground.pixel());
     var ui = rainUi(.playing);
     ui.receive(.{ .timer_state = .{ .on = focus_1500 } });
     ui.showDrawer(true);
@@ -2136,7 +2125,7 @@ test "the big digits draw at every scale" {
         const y0: usize = @intFromFloat((big_top + 10) * scale);
         const y1: usize = @intFromFloat((big_top + 50) * scale);
         for (y0..y1) |y| for (0..w) |x| {
-            if (pixels[y * w + x] == ink.pixel()) inked += 1;
+            if (pixels[y * w + x] == ui.pal.ink.pixel()) inked += 1;
         };
         try testing.expect(inked > @as(usize, @intFromFloat(200 * scale * scale)));
     }
@@ -2203,7 +2192,7 @@ test "the speaker draws at every volume: a cross when off, then one, two and thr
     defer testing.allocator.free(pixels);
     const ring = try testing.allocator.alloc(u32, 300 * 300);
     defer testing.allocator.free(ring);
-    @memset(ring, ground.pixel());
+    @memset(ring, look.dark.ground.pixel());
     var ui = rainUi(.playing);
     for ([_]f32{ 1, 2, 3 }) |scale| {
         var last: usize = 0;
@@ -2220,7 +2209,7 @@ test "the speaker draws at every volume: a cross when off, then one, two and thr
             const y0: usize = @intFromFloat((row_mid - speaker_size / 2) * scale);
             const side: usize = @intFromFloat(speaker_size * scale);
             for (y0..y0 + side) |y| for (x0..x0 + side) |x| {
-                if (pixels[y * w + x] == ground.pixel()) continue;
+                if (pixels[y * w + x] == ui.pal.ground.pixel()) continue;
                 if (x - x0 < side * 10 / 24) body += 1 else right += 1;
             };
             try testing.expect(body > @as(usize, @intFromFloat(30 * scale * scale)));
@@ -2243,7 +2232,7 @@ test "fuzz: nothing the sound process sends can crash the window" {
     defer painter.deinit();
     const ring = try testing.allocator.alloc(u32, 300 * 300);
     defer testing.allocator.free(ring);
-    @memset(ring, ground.pixel());
+    @memset(ring, look.dark.ground.pixel());
     // Room for the window at 3x.
     const pixels = try testing.allocator.alloc(u32, test_w * 3 * test_h * 3);
     defer testing.allocator.free(pixels);

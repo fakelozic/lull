@@ -1,34 +1,36 @@
-//! The Ripples ring: Ripples, Spectrum, 15 s, Normal.
-//! The numbers come from `paint()` and `tick()` in the HTML prototype, by way of the Rust lull.
+//! The Ripples ring, in the Glow look: blue with orange low in it, its light breaking into fine grain.
+//! The shapes and their pace come from `paint()` and `tick()` in the HTML prototype, by way of the Rust
+//! lull; the inks and the grain from `zui.draw.glow`.
 //!
 //! It is drawn on the CPU, so it avoids per-pixel maths: every shape is a circle, so each frame
 //! builds two radial tables (the wobbly inner circle by distance from its edge, the waves by
-//! distance from the centre) and one colour table by angle. A pixel is then two table reads and a blend.
+//! distance from the centre) and one colour table by angle. A pixel is then two table reads, its grain
+//! and a blend. The grain stands still, so nothing flickers.
 //!
-//! The waves' rate and the colour cycle passed a flash check. Repeat it before speeding either up.
+//! The waves' rate passed a flash check. Repeat it before speeding them up.
 
 const std = @import("std");
-const oklch = @import("colour.zig").oklch;
+const family = @import("zui").draw.glow;
 
 /// How many frequency bands the ring follows.
 pub const bands = 24;
 /// Width and height of the square it draws, in logical pixels. At display scale 1 that is also its
-/// size in pixels, and it matches the prototype pixel for pixel.
+/// size in pixels.
 pub const side = 300;
 /// The most pixels across it is drawn at: twice `side`. Above 2x it is drawn at this and resampled.
 pub const most_size = 2 * side;
 
 const tau = std.math.tau;
-const ground = [3]f32{ 9, 13, 10 };
-/// Seconds for one full turn of the hue.
-const cycle: f32 = 15.0;
-const first_hue: f32 = 2.5;
-const lightness: f32 = 0.78;
-/// What thunder adds to the lightness, at most.
-const lift: f32 = 0.07;
-const chroma: f32 = 0.115;
-const accent_lightness: f32 = 0.80;
-const accent_chroma: f32 = 0.11;
+/// The blue and the orange, for a dark window and a light one.
+const Ink = struct { blue: [3]f32, warm: [3]f32 };
+const dark_ink: Ink = .{ .blue = .{ 78, 98, 255 }, .warm = .{ 255, 108, 48 } };
+const light_ink: Ink = .{ .blue = .{ 48, 68, 224 }, .warm = .{ 244, 84, 30 } };
+/// The orange sits at the bottom and wanders this far to either side, in this many seconds there and back.
+const wander: f32 = 0.9;
+const wander_time: f32 = 30;
+/// How far round it reaches from its middle, in quiet, and what thunder adds.
+const reach_quiet: f32 = 0.85;
+const reach_thunder: f32 = 0.5;
 const inner_radius: f32 = 62.0;
 const wave_start: f32 = 66.0;
 /// Pixels per second.
@@ -48,9 +50,7 @@ const most_fine = most_size / side;
 const most_radii = 1024 * most_fine;
 const most_offsets = 2048 * most_fine;
 const full: f32 = 32768.0;
-/// The per-pixel loop blends red, green and blue in one u64, 21 bits each, with 12-bit coverage.
-/// A channel's sum is at most 255 x 4096 + 4096, which fits in 21 bits, so they never mix.
-const lane = 21;
+/// Coverage in the per-pixel loop has 12 bits.
 const one: u32 = 4096;
 /// One past the furthest radius any pixel has, in 1x steps: the square's corner, 212 px.
 const furthest = 854;
@@ -59,8 +59,11 @@ const smooth = 9;
 /// The error function is tabled in steps of 1/256 out to 4, where it is 1.
 const erf_steps: f32 = 256.0;
 const erf_size = 1024;
-/// Breaks up banding in the dark glow without any noise in motion.
-const dither = [4][4]u32{ .{ 0, 8, 2, 10 }, .{ 12, 4, 14, 6 }, .{ 3, 11, 1, 9 }, .{ 15, 7, 13, 5 } };
+/// A part of the light is smooth and the rest is grain: a pixel lights up once there is more light than its
+/// own grain, 0 to 127. Watchtower's shares, as parts of `one`.
+const smooth_part: u32 = 1720;
+const grain_gain: u32 = 5816;
+const stretch: u32 = std.math.divCeil(u32, (one - smooth_part) * one, smooth_part) catch unreachable;
 
 /// One moment of sound: each band against its usual level, 0 to 1.3, already smoothed.
 pub const Levels = struct {
@@ -72,9 +75,9 @@ pub const Levels = struct {
 
 const Wave = struct { age: f32, force: f32 };
 
-const Pixel = struct { radius: u16, angle: u16 };
+const Pixel = packed struct(u32) { radius: u16, angle: u9, grain: u7 };
 
-/// Every pixel's radius (in table steps) and angle, for the size the ring is drawn at.
+/// Every pixel's radius (in table steps), angle and grain, for the size the ring is drawn at.
 /// Rebuilt when that size changes; at 1x it takes about 2 ms.
 var pixel_map: [most_size * most_size]Pixel = undefined;
 var pixel_map_size: usize = 0;
@@ -92,9 +95,20 @@ fn buildMap(size: usize, steps: f32) void {
         pixel.* = .{
             .radius = @intFromFloat(@round(@sqrt(x * x + y * y) * steps)),
             .angle = @intCast(@as(usize, @intFromFloat(@round(turn * angles))) % angles),
+            .grain = grainAt(@intCast(index % size), @intCast(index / size)),
         };
     }
     pixel_map_size = size;
+}
+
+/// Always the same at a pixel, with no pattern to see.
+fn grainAt(x: u32, y: u32) u7 {
+    var v = x *% 0x9e3779b1 +% y *% 0x85ebca77;
+    v ^= v >> 15;
+    v *%= 0x2c1b3c6d;
+    v ^= v >> 12;
+    v *%= 0x297a2d39;
+    return @truncate((v ^ v >> 15) >> 20);
 }
 
 /// The ring's animation state and drawing tables.
@@ -104,9 +118,10 @@ pub const Ripples = struct {
     wave_count: usize = 0,
     next_wave: f32 = 0,
     time: f32 = 0,
-    hue: f32 = first_hue,
     amount: f32 = 0,
     still: bool,
+    /// On a light window.
+    light: bool = false,
     weights: [2 * smooth + 1]f32,
     erf_table: [erf_size]f32,
     /// Pixels across, as drawn: `side` times the display scale, at most `most_size`.
@@ -124,7 +139,7 @@ pub const Ripples = struct {
     inner: [most_offsets]u16 = @splat(0),
     outer: [most_radii]u16 = @splat(0),
     edge: [angles]i32 = @splat(0),
-    colours: [angles]u64 = @splat(0),
+    colours: [angles]u32 = @splat(0),
 
     /// `still` is reduced motion: a plain circle that never changes.
     pub fn init(self: *Ripples, still: bool) void {
@@ -179,7 +194,6 @@ pub const Ripples = struct {
         }
         if (playing) {
             self.time += seconds;
-            self.hue = @rem(self.hue + seconds * tau / cycle, tau);
             var kept: usize = 0;
             for (self.waves[0..self.wave_count]) |wave| {
                 const aged: Wave = .{ .age = wave.age + seconds, .force = wave.force };
@@ -202,12 +216,6 @@ pub const Ripples = struct {
             }
         }
         return true;
-    }
-
-    /// The accent for the play button and sliders: the ring's hue at a steady lightness.
-    pub fn accent(self: *const Ripples) [3]u8 {
-        const rgb = oklch(accent_lightness, accent_chroma, self.hue);
-        return .{ @intFromFloat(@round(rgb[0])), @intFromFloat(@round(rgb[1])), @intFromFloat(@round(rgb[2])) };
     }
 
     /// Draws into `out`, `size` x `size` pixels as 0xffRRGGBB, `stride` pixels apart row to row.
@@ -250,21 +258,16 @@ pub const Ripples = struct {
     }
 
     fn setColours(self: *Ripples, bass: f32) void {
-        // Thirteen stops blended in sRGB, as the canvas conic gradient does.
-        var stops: [13][3]f32 = undefined;
-        for (&stops, 0..) |*stop, n| {
-            const spread = 0.6 * @sin(@as(f32, @floatFromInt(n)) / 12.0 * tau + self.time * 0.25);
-            stop.* = oklch(lightness + lift * bass, chroma, self.hue + spread);
-        }
+        const ink: *const Ink = if (self.light) &light_ink else &dark_ink;
+        const middle = std.math.pi + wander * @sin(self.time * tau / wander_time);
+        const wide = reach_quiet + reach_thunder * bass;
         for (&self.colours, 0..) |*colour, index| {
-            const at = @as(f32, @floatFromInt(index)) * 12.0 / angles;
-            const low: usize = @intFromFloat(at);
-            const next = @min(low + 1, 12);
+            // Round the shorter way.
+            const away = std.math.pi - @abs(@abs(@as(f32, @floatFromInt(index)) * tau / angles - middle) - std.math.pi);
+            const mix = @exp(-(away / wide) * (away / wide));
             var rgb: [3]u8 = undefined;
-            for (&rgb, 0..) |*channel, c| {
-                channel.* = @intFromFloat(stops[low][c] + (stops[next][c] - stops[low][c]) * (at - @as(f32, @floatFromInt(low))));
-            }
-            colour.* = packed3(rgb);
+            for (&rgb, ink.blue, ink.warm) |*channel, blue, warm| channel.* = @intFromFloat(@round(blue + (warm - blue) * mix));
+            colour.* = @as(u32, rgb[0]) << 16 | @as(u32, rgb[1]) << 8 | rgb[2];
         }
     }
 
@@ -307,40 +310,54 @@ pub const Ripples = struct {
     }
 
     fn blend(self: *const Ripples, out: []u32, stride: usize) void {
-        const ground_px: u32 = 0xff000000 | @as(u32, @intFromFloat(ground[0])) << 16 | @as(u32, @intFromFloat(ground[1])) << 8 | @as(u32, @intFromFloat(ground[2]));
-        const ground_packed = packed3(.{ @intFromFloat(ground[0]), @intFromFloat(ground[1]), @intFromFloat(ground[2]) });
+        const n = 8;
+        const U = @Vector(n, u32);
+        const ground = family.colors(!self.light).bg.premultiplied().pixel();
         const size = self.size;
-        const offset_mask = self.offsets - 1;
-        const radius_mask = self.radii - 1;
+        const offset_mask: u32 = @intCast(self.offsets - 1);
+        const radius_mask: u32 = @intCast(self.radii - 1);
         for (0..size) |y| {
             const row = out[y * stride ..][0..size];
             const from: usize = self.spans[y][0];
             const to: usize = self.spans[y][1];
-            @memset(row[0..from], ground_px);
-            @memset(row[to..], ground_px);
-            var noise: [4]u64 = undefined;
-            for (&noise, dither[y % 4]) |*n, step| n.* = @as(u64, step * one / 16) * packed3(.{ 1, 1, 1 });
+            @memset(row[0..from], ground);
+            @memset(row[to..], ground);
             const pixels = pixel_map[y * size ..][0..size];
-            for (row[from..to], pixels[from..to], from..) |*px, pixel, x| {
-                const radius: usize = pixel.radius;
-                const angle: usize = pixel.angle % angles;
-                // The edge table is offset so that this lands inside `inner` for every radius and wobble.
-                const inner_index = @as(u32, @bitCast(@as(i32, @intCast(radius)) - self.edge[angle])) & offset_mask;
-                var keep: u32 = @as(u32, self.inner[inner_index]) * @as(u32, self.outer[radius & radius_mask]);
-                keep = (keep + (1 << 17)) >> 18; // 15 + 15 bits down to 12.
-                const mixed = ground_packed * keep + self.colours[angle] * (one - keep) + noise[x % 4];
-                const r: u32 = @as(u8, @truncate(mixed >> 12));
-                const g: u32 = @as(u8, @truncate(mixed >> (lane + 12)));
-                const b: u32 = @as(u8, @truncate(mixed >> (2 * lane + 12)));
-                px.* = 0xff000000 | r << 16 | g << 8 | b;
+            var x = from;
+            while (x < to) : (x += n) {
+                // The tables are read one pixel at a time; the sums are done for eight.
+                const left = @min(n, to - x);
+                var keeps: [n]u32 = @splat(@as(u32, full) << 15);
+                var grains: [n]u32 = @splat(0);
+                var inks: [n]u32 = @splat(0);
+                for (pixels[x..][0..left], keeps[0..left], grains[0..left], inks[0..left]) |pixel, *keep, *grain, *colour| {
+                    // The edge table is offset so that this lands inside `inner` for every radius and wobble.
+                    const inner_index = @as(u32, @bitCast(@as(i32, pixel.radius) - self.edge[pixel.angle])) & offset_mask;
+                    keep.* = @as(u32, self.inner[inner_index]) * self.outer[pixel.radius & radius_mask];
+                    grain.* = pixel.grain;
+                    colour.* = self.colours[pixel.angle];
+                }
+                // 15 + 15 bits down to 12.
+                const light = @as(U, @splat(one)) - ((@as(U, keeps) + @as(U, @splat(1 << 17))) >> @splat(18));
+                if (@reduce(.Or, light) == 0) {
+                    @memset(row[x..][0..left], ground);
+                    continue;
+                }
+                // The light past each pixel's grain, at most `smooth_part`, stretched over the rest of `one`.
+                const past = @min((light * @as(U, @splat(grain_gain)) >> @splat(12)) -| @as(U, grains) * @as(U, @splat(one / 128)), @as(U, @splat(smooth_part)));
+                const lit = (light * @as(U, @splat(smooth_part)) >> @splat(12)) + (past * @as(U, @splat(stretch)) >> @splat(12));
+                var mixed: U = @splat(0xff);
+                inline for (.{ 16, 8, 0 }) |shift| {
+                    const under: U = @splat(ground >> shift & 0xff);
+                    const over = @as(U, inks) >> @splat(shift) & @as(U, @splat(0xff));
+                    mixed = mixed << @splat(8) | (under * (@as(U, @splat(one)) - lit) + over * lit + @as(U, @splat(one / 2))) >> @splat(12);
+                }
+                const done: [n]u32 = mixed;
+                @memcpy(row[x..][0..left], done[0..left]);
             }
         }
     }
 };
-
-fn packed3(rgb: [3]u8) u64 {
-    return @as(u64, rgb[0]) | @as(u64, rgb[1]) << lane | @as(u64, rgb[2]) << (2 * lane);
-}
 
 /// One circle's line and its blurred glow.
 const Circle = struct {
@@ -446,59 +463,49 @@ test "waves never come more than twice a second" {
     try testing.expect(born <= 21);
 }
 
-test "colours take 15 seconds to go round" {
-    const ring = newRing(false);
-    for (0..375) |_| _ = ring.advance(0.04, true);
-    const turned = @mod(ring.hue - first_hue, tau);
-    try testing.expect(@min(turned, tau - turned) < 0.01);
-}
-
-test "the glow fades to the window colour at the edges" {
+test "the orange stays low, and only wanders" {
     const ring = newRing(false);
     ring.listen(loud());
-    for (0..200) |_| {
+    for (0..1500) |_| {
         _ = ring.advance(0.04, true);
-        const px = frame(ring);
-        for ([_]usize{ 0, side - 1, side * (side - 1), side * side - 1 }) |corner| {
-            for (0..3) |channel| {
-                const value: u32 = (px[corner] >> @intCast(16 - channel * 8)) & 0xff;
-                const want: u32 = @intFromFloat(ground[channel]);
-                try testing.expect(@max(value, want) - @min(value, want) <= 1);
-            }
+        ring.setColours(1);
+        var warmest: usize = 0;
+        for (ring.colours, 0..) |colour, at| if (colour >> 16 > ring.colours[warmest] >> 16) {
+            warmest = at;
+        };
+        try testing.expect(warmest > angles / 4 and warmest < angles * 3 / 4);
+        // Blue at the top, always.
+        try testing.expect(ring.colours[0] & 0xff > 200 and ring.colours[0] >> 16 < 160);
+    }
+}
+
+test "the glow is gone at the corners, dark and light" {
+    const ring = newRing(false);
+    ring.listen(loud());
+    for ([_]bool{ false, true }) |light| {
+        ring.light = light;
+        const ground = family.colors(!light).bg.premultiplied().pixel();
+        for (0..200) |_| {
+            _ = ring.advance(0.04, true);
+            const px = frame(ring);
+            for ([_]usize{ 0, side - 1, side * (side - 1), side * side - 1 }) |corner| try testing.expectEqual(ground, px[corner]);
         }
     }
+}
+
+test "the grain is as often high as low, and full light has none" {
+    _ = newRing(false);
+    var count: [8]usize = @splat(0);
+    for (pixel_map[0 .. side * side]) |pixel| count[pixel.grain / 16] += 1;
+    for (count) |n| try testing.expect(n > side * side / 8 * 9 / 10 and n < side * side / 8 * 11 / 10);
+    const past = @min((one * grain_gain >> 12) - 127 * (one / 128), smooth_part);
+    try testing.expectEqual(one, (one * smooth_part >> 12) + (past * stretch >> 12));
 }
 
 test "error function matches known values" {
     for ([_][2]f32{ .{ 0, 0 }, .{ 0.5, 0.5205 }, .{ 1, 0.8427 }, .{ -1, -0.8427 }, .{ 3, 1 } }) |pair| {
         try testing.expect(@abs(erf(pair[0]) - pair[1]) < 0.0008);
     }
-}
-
-test "looks like the prototype" {
-    // The HTML prototype's `paint()` run in Chromium on this exact state, flattened onto the ground.
-    const prototype = @embedFile("prototype-ring.rgb");
-    const ring = newRing(false);
-    var levels: Levels = .{ .bass = 0.42 };
-    for (&levels.bands, 0..) |*b, n| b.* = 0.45 + 0.30 * @sin(@as(f32, @floatFromInt(n)) * 0.45 + 1.0);
-    ring.listen(levels);
-    ring.amount = 1.0;
-    ring.hue = 3.4;
-    ring.time = 7.3;
-    const waves = [_]Wave{ .{ .age = 0.3, .force = 0.5 }, .{ .age = 1.1, .force = 0.9 }, .{ .age = 2.0, .force = 0.4 }, .{ .age = 2.9, .force = 0.7 } };
-    @memcpy(ring.waves[0..4], &waves);
-    ring.wave_count = 4;
-    const ours = frame(ring);
-    var total: u64 = 0;
-    for (ours, 0..) |px, i| {
-        for (0..3) |c| {
-            const a: i32 = @intCast((px >> @intCast(16 - c * 8)) & 0xff);
-            const b: i32 = prototype[i * 3 + c];
-            total += @abs(a - b);
-        }
-    }
-    const mean = @as(f32, @floatFromInt(total)) / (side * side * 3);
-    try testing.expect(mean < 4.0);
 }
 
 test "every pixel lands inside the edge table" {
@@ -524,7 +531,6 @@ test "at 2x it is the same ring, drawn finer" {
     for (&levels.bands, 0..) |*b, n| b.* = 0.45 + 0.30 * @sin(@as(f32, @floatFromInt(n)) * 0.45 + 1.0);
     ring.listen(levels);
     ring.amount = 1.0;
-    ring.hue = 3.4;
     ring.time = 7.3;
     const small = frame(ring);
     var one_x: [side * side]u32 = undefined;
@@ -535,18 +541,19 @@ test "at 2x it is the same ring, drawn finer" {
     ring.resize(most_size);
     ring.paint(&S.big, most_size);
     defer ring.resize(side);
-    // Averaged back down to 1x, it should match the 1x drawing closely.
-    var total: u64 = 0;
-    for (0..side) |y| for (0..side) |x| for (0..3) |c| {
+    // The grain is finer there, so squares of 10 by 10 logical pixels are compared, not pixels.
+    const cell = 10;
+    for (0..side / cell) |cy| for (0..side / cell) |cx| for (0..3) |c| {
         const shift: u5 = @intCast(16 - c * 8);
-        var sum: u32 = 0;
-        for ([_]usize{ 0, 1 }) |dy| for ([_]usize{ 0, 1 }) |dx| {
-            sum += (S.big[(2 * y + dy) * most_size + 2 * x + dx] >> shift) & 0xff;
+        var a: u32 = 0;
+        for (0..cell) |y| for (0..cell) |x| {
+            a += (one_x[(cy * cell + y) * side + cx * cell + x] >> shift) & 0xff;
         };
-        const a: i32 = @intCast((sum + 2) / 4);
-        const b: i32 = @intCast((one_x[y * side + x] >> shift) & 0xff);
-        total += @abs(a - b);
+        var b: u32 = 0;
+        for (0..2 * cell) |y| for (0..2 * cell) |x| {
+            b += (S.big[(2 * cy * cell + y) * most_size + 2 * cx * cell + x] >> shift) & 0xff;
+        };
+        const off = @as(f32, @floatFromInt(a)) / (cell * cell) - @as(f32, @floatFromInt(b)) / (4 * cell * cell);
+        try testing.expect(@abs(off) < 12);
     };
-    const mean = @as(f32, @floatFromInt(total)) / (side * side * 3);
-    try testing.expect(mean < 1.5);
 }

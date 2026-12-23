@@ -14,6 +14,9 @@ cat > /tmp/bus.conf <<'CONF'
 CONF
 dbus-daemon --config-file=/tmp/bus.conf --fork > /out/dbus.log 2>&1
 export DBUS_SESSION_BUS_ADDRESS=unix:path=/sandbox/run/bus
+# A dark desktop.
+mkdir -p "$HOME/.config"
+printf '[Colors:Window]\nBackgroundNormal=32,35,38\n' > "$HOME/.config/kdeglobals"
 conf=$HOME/.config/pipewire/pipewire.conf.d
 mkdir -p "$conf"
 cat > "$conf/sinks.conf" <<'CONF'

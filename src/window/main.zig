@@ -20,6 +20,8 @@ const input = zui.input;
 const wl = zui.wl;
 const config = @import("../config.zig");
 const link = @import("../link.zig");
+const look = @import("look.zig");
+const theme = @import("../timer/theme.zig");
 const ripples = @import("../visual/ripples.zig");
 const ui_mod = @import("ui.zig");
 const canvas_mod = @import("canvas.zig");
@@ -33,8 +35,6 @@ const Rect = canvas_mod.Rect;
 const first_snapshot: u64 = 80 * std.time.ns_per_ms;
 /// 30 fps, the required minimum. At 60 Hz each frame shows for exactly two refreshes.
 const frame_ns: u64 = 33_333_333;
-/// The accent follows the ring five times a second. Every frame would repaint all the controls.
-const accent_every = 6;
 /// A longer gap (a stall, a sleep) doesn't make the animation leap.
 const longest_step: f32 = 0.1;
 const most_queued = 64;
@@ -73,8 +73,14 @@ pub fn run(still: bool, asked: ?u64) !void {
     defer w.cache.deinit();
     w.renderer = .{ .fonts = &w.fonts, .cache = &w.cache };
     w.ring.init(still);
+    // Watch first, so a change made while reading is still seen.
+    if (config.Paths.fromEnv()) |paths| {
+        w.config = paths.config;
+        w.colours = .init(paths.config.slice());
+    } else |_| {}
+    defer w.colours.deinit();
+    w.takeLook();
     w.paintRing();
-    w.ui.tone = canvas_mod.Colour.rgb(w.ring.accent());
 
     // Until it says otherwise the connection is closed, so a failure to connect has no words.
     w.display.conn = .{ .fd = -1 };
@@ -106,6 +112,7 @@ pub fn run(still: bool, asked: ?u64) !void {
 
     var loop = surface.Loop.init(&w.display.conn);
     w.link_slot = try loop.add(0, linux.POLL.IN);
+    if (w.colours.fd) |fd| w.colours_slot = try loop.add(fd, linux.POLL.IN);
     try loop.run(w);
 }
 
@@ -217,6 +224,10 @@ const Window = struct {
     link: Link = .{},
     /// The socket's slot in the loop.
     link_slot: usize = 0,
+    /// The desktop's colours: their folder, its watch and that one's slot in the loop.
+    config: ?sys.Path = null,
+    colours: theme.Watch = .{ .fd = null },
+    colours_slot: ?usize = null,
     /// Request lines on their way to the sound process.
     out: [4096]u8 = undefined,
     out_len: usize = 0,
@@ -250,7 +261,6 @@ const Window = struct {
     visible: bool = true,
     next_tick: u64 = 0,
     last_step: u64 = 0,
-    count: u32 = 0,
     ring_moves: bool = false,
 
     /// Every Wayland message: the display's own, the window's, then the seat's.
@@ -279,6 +289,7 @@ const Window = struct {
                 self.wake();
             }
         }
+        if (self.colours_slot) |slot| if (loop.ready(slot) != 0 and self.colours.changed()) self.takeLook();
         // The sound process is gone: a window with no sound behind it must not linger.
         if (self.link.closed) return loop.stop();
         const now = sys.monoNs();
@@ -435,6 +446,17 @@ const Window = struct {
         self.toplevel.deinit();
     }
 
+    /// Dark or light, as the desktop is now.
+    fn takeLook(self: *Window) void {
+        const folder = self.config orelse return;
+        const light = theme.current(folder.slice()) == .light;
+        if (light == self.ring.light) return;
+        self.ring.light = light;
+        self.ui.pal = if (light) &look.light else &look.dark;
+        self.paintRing();
+        self.ui.dirty = true;
+    }
+
     // ---- the ring ----
 
     fn paintRing(self: *Window) void {
@@ -475,14 +497,6 @@ const Window = struct {
         }
         self.paintRing();
         self.toplevel.surface.damageRect(self.ringArea());
-        self.count +%= 1;
-        if (self.count % accent_every == 0) {
-            const tone = canvas_mod.Colour.rgb(self.ring.accent());
-            if (!tone.eql(self.ui.tone)) {
-                self.ui.tone = tone;
-                self.toplevel.surface.damageRect(self.ui.toneArea(&self.view(self.toplevel.surface.wanted())));
-            }
-        }
         // Fixed deadlines: a late wake-up doesn't push back every later frame.
         self.next_tick += frame_ns;
         if (self.next_tick <= now) self.next_tick = now + frame_ns;

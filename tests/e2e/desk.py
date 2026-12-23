@@ -131,7 +131,7 @@ class Desk:
         return self.frames(1)[-1]
 
 
-def find_window(rgb, ground=(9, 13, 10)):
+def find_window(rgb, ground=(16, 17, 22)):
     """The top-left corner of lull's window: its ground starts one pixel in, inside the faint outline."""
     mask = np.all(rgb == ground, axis=2)
     ys, xs = np.nonzero(mask)

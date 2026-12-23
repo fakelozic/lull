@@ -30,7 +30,6 @@ pub fn build(b: *std.Build) void {
     const zui_dep = b.dependency("zui", .{ .target = target, .optimize = optimize, .@"fuzz-rounds" = fuzz_rounds });
     module.addImport("zui", zui_dep.module("zui"));
     module.addAnonymousImport("barlow.ttf", .{ .root_source_file = b.path("assets/BarlowCondensed-Medium.ttf") });
-    module.addAnonymousImport("prototype-ring.rgb", .{ .root_source_file = b.path("tests/fixtures/prototype-ring.rgb") });
     module.addAnonymousImport("noise.opus", .{ .root_source_file = b.path("tests/fixtures/noise.opus") });
     const exe = b.addExecutable(.{ .name = "lull", .root_module = module });
     // Loaded at a random address (ASLR), with full RELRO and BIND_NOW (on by default).
