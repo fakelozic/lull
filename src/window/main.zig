@@ -1,8 +1,9 @@
 //! The window process (`lull --window`). It holds no audio: closing or crashing it can't hurt the
 //! sound, and all its memory comes back when it exits. It talks over the socket it was given as stdin.
 //!
-//! The Rust window used Slint. This one is drawn by hand on zui: a `Toplevel` with server-side
-//! decorations, painted in software into its shared buffers, input from zui's `Seat`. One thread:
+//! The Rust window used Slint. This one is drawn by hand on zui: a `Toplevel` without a title bar
+//! (`surface.Chrome` rounds its corners, a pull on any empty part moves it), painted in software
+//! into its shared buffers, input from zui's `Seat`. One thread:
 //! zui's `Loop` waits on Wayland, the socket and the ring's 30 frames a second in one poll.
 //!
 //! What zui does for it: the configure handshake, scale (fractional through a viewport, else
@@ -87,7 +88,8 @@ pub fn run(still: bool, asked: ?u64) !void {
         .size = size,
         .min_size = size,
         .max_size = size,
-        .surface = .{ .max_scale = grantScale(w.link.grant), .min_scale = least_scale },
+        .decorations = .client,
+        .surface = .{ .format = .argb8888, .max_scale = grantScale(w.link.grant), .min_scale = least_scale },
     });
     defer if (!w.hidden) w.toplevel.deinit();
     // Keys by position: the digits and lull's few shortcuts need no keymap, and no libxkbcommon.
@@ -230,6 +232,10 @@ const Window = struct {
 
     /// Closed by the person: destroyed, waiting for the sound process to end the window.
     hidden: bool = false,
+    /// The window's round corners.
+    chrome: surface.Chrome = .{},
+    /// Whether the corners were cut in the last frame: when that changes every pixel is drawn again.
+    rounded: ?bool = null,
     activated: bool = false,
     suspended: bool = false,
     /// The scale the last frame was drawn at.
@@ -327,6 +333,10 @@ const Window = struct {
         if (f.entered or f.moved) {
             self.pointer_at = .{ f.x, f.y };
             self.ui.pointerMoved(f.x, f.y);
+            if (self.ui.move_asked) {
+                self.ui.move_asked = false;
+                self.toplevel.move(self.seat.id, self.seat.lastSerial()) catch {};
+            }
         }
         const x = self.pointer_at[0];
         const y = self.pointer_at[1];
@@ -368,6 +378,7 @@ const Window = struct {
             14 => .backspace,
             15 => if (self.ui.shift) .backtab else .tab,
             16 => if (self.ui.ctrl) .quit else .other,
+            17 => if (self.ui.ctrl) .close else .other,
             20 => if (self.ui.ctrl) .other else .timer,
             28, 96 => .enter,
             30 => if (self.ui.ctrl) .select_all else .other,
@@ -406,6 +417,11 @@ const Window = struct {
         }
         self.ui.key(k, false);
         if (k == .quit) return self.closeWindow(.quit);
+        // Escape with nothing left to close, or Ctrl+W: what a title bar's button would do.
+        if (k == .close or self.ui.away_asked) {
+            self.ui.away_asked = false;
+            self.closeWindow(.closed);
+        }
     }
 
     /// The person closed it, or quit. The sound process decides what happens next; until then the
@@ -520,6 +536,12 @@ const Window = struct {
     fn draw(self: *Window) !void {
         if (self.hidden) return;
         const s = &self.toplevel.surface;
+        const round = surface.Chrome.rounded(&self.toplevel);
+        if (self.rounded != round) {
+            self.rounded = round;
+            s.damageAll();
+        }
+        try self.chrome.markOpaque(&self.toplevel, true);
         if (self.ui.dirty) {
             s.damageAll();
             self.ui.dirty = false;
@@ -543,6 +565,7 @@ const Window = struct {
             c.clip = area;
             self.ui.draw(&c, &self.fonts, ring, self.ring.size);
         }
+        self.chrome.finish(&self.toplevel, frame.pixels, frame.width, frame.height, frame.scale, frame.redraw.items());
         try self.toplevel.present(&frame);
         if (self.animating) self.run_frames +%= 1;
     }

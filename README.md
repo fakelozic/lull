@@ -42,7 +42,8 @@ zig-out/bin/lull --focus 30/5    # starts a 30 minute focus with a 5 minute brea
 | T | Open or close the Timer drawer |
 | 0-9, Backspace, Delete, Home, End, Ctrl+A | Edit a timer field (a focused field takes every key but Tab and Escape) |
 | Tab | Move between the controls |
-| Escape | Close the Sounds list or the Timer drawer, or cancel a drag |
+| Escape | Close the Sounds list or the Timer drawer, or cancel a drag; with nothing open, put the window away |
+| Ctrl+W | Put the window away |
 | Ctrl+Q (also q or Ctrl+C in a terminal) | Fade out, remember the place, quit |
 
 lull plays the `.opus` files in `~/Music/lull`, and nothing else in `~/Music`. Click the ring to play or pause (with the Sounds list or the Timer drawer open, a click there closes it instead).
@@ -51,7 +52,9 @@ The play button and the seek bar share one row, with the speaker at its end. Poi
 
 The title and the name are Barlow Condensed (bundled). Everything else is Inter from your system, with even-width digits so the times don't shift as they count, and SemiBold for the `~/Music/lull` folder under the Sounds list. Without Inter, lull uses Noto Sans or DejaVu Sans.
 
-Closing the window keeps it in the tray, playing or paused. So does closing the terminal it was started from.
+The window has no title bar: hold any empty part of it, or the ring, and pull to move it. A click on the ring still plays or pauses.
+
+Putting the window away (Escape, Ctrl+W, or a click on the tray icon) keeps lull in the tray, playing or paused. So does closing the terminal it was started from.
 Running `lull` again brings it back (`--play`, `--at`, `--timer`, `--focus` and a file in ~/Music/lull pass through). It always starts paused.
 
 | Tray | Does |

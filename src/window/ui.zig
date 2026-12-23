@@ -82,14 +82,14 @@ const speaker_x: f32 = width - 46;
 const speaker_hit_x: f32 = speaker_x - 10;
 const speaker_hit_w: f32 = speaker_size + 20;
 /// The volume panel: flat, 8 px corners, quieter than the window, the slider and the number on
-/// one line.
-const panel_w: f32 = 162;
+/// one line. The slider ends where its knob, all the way up, leaves "100%" clear.
+const panel_w: f32 = 180;
 const panel_x: f32 = width - 16 - panel_w;
 const panel_y: f32 = 352;
 const panel_h: f32 = 34;
 const panel_mid: f32 = panel_y + panel_h / 2;
 const panel_bar_left: f32 = panel_x + 14;
-const panel_bar_right: f32 = panel_x + panel_w - 46;
+const panel_bar_right: f32 = panel_x + panel_w - 64;
 const panel_number_size: f32 = 12;
 const panel_ground = Colour.hex(0x111612);
 const panel_edge = Colour.hex(0x1d231e);
@@ -151,6 +151,8 @@ pub const Key = union(enum) {
     up,
     down,
     quit,
+    /// Ctrl+W: the window goes away.
+    close,
     /// `t`: the Timer drawer.
     timer,
     /// '0' to '9', from either row of keys.
@@ -300,6 +302,10 @@ fn onRing(x: f32, y: f32) bool {
 /// Points along each edge of a speaker wave.
 const arc_steps = 12;
 
+/// How far a press is pulled before it moves the window, in logical pixels: a click that shakes a
+/// little stays a click.
+const pull: f32 = 5;
+
 /// A touchpad's pixels to one wheel notch over the volume.
 const wheel_notch_px: f32 = 15;
 
@@ -326,6 +332,13 @@ pub const Ui = struct {
     focus: Focus = .none,
     hover: Hit = .none,
     pressed: Hit = .none,
+    /// Where the button went down on nothing, or on the ring, until it is let go or pulled away:
+    /// pulled, it moves the window, as there is no title bar to do that with.
+    grip: ?[2]f32 = null,
+    /// The grip was pulled: the window should move with the pointer.
+    move_asked: bool = false,
+    /// Escape with nothing left to close: the window should go away.
+    away_asked: bool = false,
     /// The list shown when a row was pressed. A row of a list that has since been replaced is not
     /// the row under the pointer any more, so its release is no click.
     pressed_list: u64 = 0,
@@ -756,6 +769,12 @@ pub const Ui = struct {
     pub fn pointerMoved(self: *Ui, x: f32, y: f32) void {
         const was = self.pointer;
         self.pointer = .{ x, y };
+        if (self.grip) |from| if (std.math.hypot(x - from[0], y - from[1]) >= pull) {
+            // The compositor takes the pointer from here on, so no release comes: no click either.
+            self.grip = null;
+            self.pressed = .none;
+            self.move_asked = true;
+        };
         self.followBridge(was, x, y);
         var now = self.hitAt(x, y);
         // Onto the speaker opens the panel, and then what is under the pointer may be it.
@@ -780,6 +799,7 @@ pub const Ui = struct {
     pub fn pointerLeft(self: *Ui) void {
         self.wheelAway();
         self.bridge = null;
+        self.grip = null;
         self.pointer = .{ -1, -1 };
         self.followPanel(.none);
         if (!self.hover.eql(.none)) self.dirty = true;
@@ -790,6 +810,11 @@ pub const Ui = struct {
         const where = self.hitAt(x, y);
         self.pressed = where;
         self.pressed_list = self.list;
+        self.grip = switch (where) {
+            // Around an open list or drawer too: the press closes it, a pull still moves the window.
+            .none, .ring, .backdrop, .sheet, .drawer => .{ x, y },
+            else => null,
+        };
         self.dirty = true;
         // A press anywhere but the field it is in lets the field go.
         if (self.focus == .field and !where.eql(.{ .field = self.focus.field })) self.setFocus(.none);
@@ -816,6 +841,7 @@ pub const Ui = struct {
 
     pub fn release(self: *Ui, x: f32, y: f32) void {
         const where = self.hitAt(x, y);
+        self.grip = null;
         if (self.seek.active) {
             self.seek.active = false;
             if (!self.seek.cancelled) {
@@ -902,6 +928,10 @@ pub const Ui = struct {
                 if (self.cancelDrag()) return;
                 if (self.sheet_open) return self.showSheet(false);
                 if (self.drawer_open) return self.showDrawer(false);
+                if (!self.keyboard and self.focus == .none) {
+                    self.away_asked = true;
+                    return;
+                }
                 self.keyboard = false;
                 self.setFocus(.none);
                 return;
@@ -1512,26 +1542,26 @@ test "the speaker opens the volume panel, and the volume follows a drag in it" {
     var ui = rainUi(.paused);
     var buf: [8]link.Request = undefined;
     // Closed, the panel's place is the window's: nothing to drag there.
-    try testing.expect(!ui.hitAt(220, 369).eql(.volume));
+    try testing.expect(!ui.hitAt(202, 369).eql(.volume));
     ui.pointerMoved(326, 414);
-    try testing.expect(ui.panelOpen() and ui.hitAt(220, 369).eql(.volume));
+    try testing.expect(ui.panelOpen() and ui.hitAt(202, 369).eql(.volume));
     // The gap on the way up, and the number's end of the panel, keep it open.
     ui.pointerMoved(326, 389);
     ui.pointerMoved(330, 369);
     try testing.expect(ui.panelOpen());
-    ui.pointerMoved(220, 369);
-    ui.press(220, 369);
-    ui.pointerMoved(247, 369);
+    ui.pointerMoved(202, 369);
+    ui.press(202, 369);
+    ui.pointerMoved(229, 369);
     const sent = taken(&ui, &buf);
     try testing.expect(sent.len >= 2 and sent[sent.len - 1].volume >= 48 and sent[sent.len - 1].volume <= 52);
     // A drag off the panel keeps it open; let go there, it closes.
-    ui.pointerMoved(247, 250);
+    ui.pointerMoved(229, 250);
     try testing.expect(ui.panelOpen());
-    ui.release(247, 250);
+    ui.release(229, 250);
     try testing.expect(!ui.panelOpen());
     // Onto the seek bar from the panel closes it too, and so does leaving the window.
     ui.pointerMoved(326, 414);
-    ui.pointerMoved(220, 369);
+    ui.pointerMoved(202, 369);
     ui.pointerMoved(199, 414);
     try testing.expect(!ui.panelOpen());
     ui.pointerMoved(326, 414);
@@ -1541,6 +1571,78 @@ test "the speaker opens the volume panel, and the volume follows a drag in it" {
     ui.pointerMoved(326, 414);
     ui.showSheet(true);
     try testing.expect(!ui.panelOpen());
+}
+
+test "at 100% the knob leaves the number clear" {
+    const fonts_mod = @import("fonts.zig");
+    var used: fonts_mod.Used = undefined;
+    const fonts = fonts_mod.load(&used);
+    const w = Canvas.measure(&fonts, .figures, panel_number_size, 0, "100%");
+    const knob_right = volume_slider.x + volume_slider.w;
+    try testing.expect(panel_x + panel_w - 12 - w - knob_right >= 8);
+}
+
+test "pulling on nothing, or on the ring, moves the window" {
+    var buf: [8]link.Request = undefined;
+    // Beside the title, under the seek bar, in a corner beside the ring, and on the ring.
+    for ([_][2]f32{ .{ 120, 340 }, .{ 200, 458 }, .{ 40, 60 }, .{ 180, 168 } }) |at| {
+        var ui = rainUi(.paused);
+        ui.pointerMoved(at[0], at[1]);
+        ui.press(at[0], at[1]);
+        // A hand that shakes a little doesn't.
+        ui.pointerMoved(at[0] + 3, at[1] + 3);
+        try testing.expect(!ui.move_asked);
+        ui.pointerMoved(at[0] + 4, at[1] + 4);
+        try testing.expect(ui.move_asked);
+        // Once a pull, and the ring takes it for no click.
+        ui.move_asked = false;
+        ui.pointerMoved(at[0] + 20, at[1] + 4);
+        ui.release(at[0] + 2, at[1]);
+        try testing.expect(!ui.move_asked);
+        try testing.expectEqual(@as(usize, 0), taken(&ui, &buf).len);
+        // Moving with nothing pressed doesn't.
+        ui.pointerMoved(at[0] + 60, at[1]);
+        try testing.expect(!ui.move_asked);
+    }
+    // A pull on a control is the control's.
+    for ([_][2]f32{ .{ 52, 414 }, .{ 130, 414 }, .{ 326, 414 }, .{ 300, 327 }, .{ 300, 33 } }) |at| {
+        var ui = rainUi(.paused);
+        ui.pointerMoved(at[0], at[1]);
+        ui.press(at[0], at[1]);
+        ui.pointerMoved(at[0] + 30, at[1] - 30);
+        ui.release(at[0] + 30, at[1] - 30);
+        try testing.expect(!ui.move_asked);
+    }
+    // Around an open drawer or list the press closes it, and the same press can pull.
+    for ([_]bool{ true, false }) |sheet| {
+        var ui = rainUi(.paused);
+        if (sheet) ui.showSheet(true) else ui.showDrawer(true);
+        ui.pointerMoved(120, 340);
+        ui.press(120, 340);
+        ui.pointerMoved(140, 340);
+        try testing.expect(ui.move_asked and !ui.sheet_open and !ui.drawer_open);
+    }
+}
+
+test "Escape with nothing open puts the window away" {
+    var ui = rainUi(.playing);
+    ui.showSheet(true);
+    ui.key(.escape, false);
+    try testing.expect(!ui.sheet_open and !ui.away_asked);
+    ui.showDrawer(true);
+    ui.key(.escape, false);
+    try testing.expect(!ui.drawer_open and !ui.away_asked);
+    // A drag, and the keyboard's ring, go first.
+    ui.pointerMoved(130, 414);
+    ui.press(130, 414);
+    ui.key(.escape, false);
+    ui.release(130, 414);
+    try testing.expect(!ui.away_asked);
+    ui.key(.tab, false);
+    ui.key(.escape, false);
+    try testing.expect(!ui.away_asked);
+    ui.key(.escape, false);
+    try testing.expect(ui.away_asked);
 }
 
 test "the keyboard on the volume shows the panel" {
@@ -1610,7 +1712,7 @@ test "the wheel over the speaker turns the volume, 5% a notch, with the panel sh
     ui.wheel(326, 414, -10, 0);
     try testing.expectEqualDeep(@as([]const link.Request, &.{.{ .volume = 50 }}), taken(&ui, &buf));
     // Over the open panel too; over the ring not, and a part notch is forgotten there.
-    ui.wheel(220, 369, 15, 120);
+    ui.wheel(202, 369, 15, 120);
     try testing.expectEqualDeep(@as([]const link.Request, &.{.{ .volume = 45 }}), taken(&ui, &buf));
     ui.wheel(326, 414, -60, -60);
     ui.wheel(220, 150, -60, -60);

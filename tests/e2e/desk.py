@@ -132,13 +132,13 @@ class Desk:
 
 
 def find_window(rgb, ground=(9, 13, 10)):
-    """The top-left corner of lull's window: the first pixel of its ground."""
+    """The top-left corner of lull's window: its ground starts one pixel in, inside the faint outline."""
     mask = np.all(rgb == ground, axis=2)
     ys, xs = np.nonzero(mask)
     if len(xs) == 0:
         return None
     x0, y0 = xs.min(), ys.min()
-    return int(x0), int(y0)
+    return int(x0) - 1, int(y0) - 1
 
 
 def save_png(rgb, path):

@@ -6,6 +6,7 @@ if their total ever reaches 50 MB of PSS. Real clicks and keys go through Mutter
     scripts/window-stress.sh [SOAK_SECONDS] [test,names]
 """
 import collections
+import contextlib
 import json
 import os
 import pathlib
@@ -77,6 +78,7 @@ class Run:
         self.done = False
         self.home = home
         self.at = (0, 0)
+        self.back = 0
         self.proc = subprocess.Popen([LULL, *args], env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                      stderr=open(self.log, "w"))
         self.watcher = threading.Thread(target=self.watch, daemon=True)
@@ -116,6 +118,15 @@ class Run:
                 return True
             time.sleep(0.1)
         return False
+
+    def escape(self):
+        """Escape. With nothing open it puts the window away; lull started again brings it back."""
+        d.key(1)
+        time.sleep(0.15)
+        if not desk.find_window(d.shot()):
+            subprocess.run([LULL], env=self.env, capture_output=True, timeout=10)
+            self.find()
+            self.back += 1
 
     def xy(self, x, y):
         return self.at[0] + x * scale, self.at[1] + y * scale
@@ -178,6 +189,18 @@ class Run:
               f"RSS sum {self.peak[1]:6.1f} MB  exit {code} {' '.join(bad)} {note}", flush=True)
 
 
+@contextlib.contextmanager
+def tray():
+    """A stand-in tray, so that a window put away doesn't end lull."""
+    fake = subprocess.Popen(["/usr/bin/python3", "/lull/tests/e2e/fake_desktop.py"])
+    time.sleep(0.5)
+    try:
+        yield
+    finally:
+        fake.kill()
+        fake.wait()
+
+
 def soak():
     run = Run("soak-with-window", "--play", "--at", "47:20", str(RAIN))
     run.wait_for("window.opened")
@@ -216,12 +239,13 @@ def input_storm():
                 d.wheel(random.choice([-3, -1, 1, 2]))
         elif choice < 0.6:
             run.click(300, 327)
-            d.key(1)
+            run.escape()
         else:
             d.move(*run.xy(180, 160))
-            d.key(random.choice([57, 105, 106, 103, 108, 15, 1]))
+            key = random.choice([57, 105, 106, 103, 108, 15, 1])
+            run.escape() if key == 1 else d.key(key)
     time.sleep(3)
-    run.finish(note=f"fds {fds}->{run.open_files()} threads {threads}->{run.threads()}",
+    run.finish(note=f"fds {fds}->{run.open_files()} threads {threads}->{run.threads()} put away {run.back} times",
                need={"user.play": 20, "user.pause": 20, "user.seek": 1, "user.volume": 1})
 
 
@@ -260,7 +284,8 @@ def timer_storm():
         elif choice < 0.6:
             run.click(52, 414)
         else:
-            d.key(random.choice(keys))
+            key = random.choice(keys)
+            run.escape() if key == 1 else d.key(key)
     time.sleep(2)
     if copy.exists():
         copy.unlink()
@@ -476,7 +501,8 @@ if __name__ == "__main__":
         if ONLY and test.__name__ not in ONLY:
             continue
         try:
-            test()
+            with tray() if test in (input_storm, timer_storm) else contextlib.nullcontext():
+                test()
         except Exception as error:  # A broken test is a failure, not a stop.
             results.append((test.__name__, False, 0, 0, 0))
             print(f"FAIL  {test.__name__:<24} the test itself broke: {error!r}", flush=True)

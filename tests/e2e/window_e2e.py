@@ -242,21 +242,21 @@ def main():
     time.sleep(0.3)
     panel = d.shot()[y0:y0 + H, x0:x0 + W]
     desk.save_png(panel, OUT / "window-volume.png")
-    check("pointing at the speaker opens the volume panel", np.all(panel[360:378, 186:190] == PANEL_GROUND, axis=2).all())
+    check("pointing at the speaker opens the volume panel", np.all(panel[360:378, 166:170] == PANEL_GROUND, axis=2).all())
     # A slanted way up to the slider's middle crosses the seek bar's end, and the panel stays open.
     for i in range(1, 9):
-        d.move(*at(326 + (247 - 326) * i / 8, 414 + (369 - 414) * i / 8))
+        d.move(*at(326 + (229 - 326) * i / 8, 414 + (369 - 414) * i / 8))
         time.sleep(0.03)
     time.sleep(0.3)
     check("a slanted way from the speaker to the slider keeps it open",
-          np.all(d.shot()[y0 + 360:y0 + 378, x0 + 186:x0 + 190] == PANEL_GROUND, axis=2).all())
-    d.drag(*at(210, 369), *at(247, 369))
+          np.all(d.shot()[y0 + 360:y0 + 378, x0 + 166:x0 + 170] == PANEL_GROUND, axis=2).all())
+    d.drag(*at(192, 369), *at(229, 369))
     check("dragging volume sets it", wait_for(lambda: 0.47 <= prop("Volume") <= 0.53, 3), f"{prop('Volume'):.2f}")
     # The wheel over the speaker turns it 5% a notch, the panel showing.
     d.move(*at(120, 340))
     time.sleep(0.4)
     closed = d.shot()[y0:y0 + H, x0:x0 + W]
-    check("the panel closes when the pointer leaves", not np.all(closed[360:378, 186:190] == PANEL_GROUND, axis=2).any())
+    check("the panel closes when the pointer leaves", not np.all(closed[360:378, 166:170] == PANEL_GROUND, axis=2).any())
     before = prop("Volume")
     d.move(*at(326, 414))
     time.sleep(0.1)
@@ -265,8 +265,28 @@ def main():
           f"{before:.2f} to {prop('Volume'):.2f}")
     d.wheel(1)
     check("and quieter", wait_for(lambda: abs(prop("Volume") - before - 0.05) < 0.001, 3), f"{prop('Volume'):.2f}")
+    # All the way up, the knob leaves "100%" clear.
+    d.drag(*at(229, 369), *at(300, 369))
+    check("dragged to the end it is 100%", wait_for(lambda: prop("Volume") > 0.999, 3), f"{prop('Volume'):.2f}")
+    time.sleep(0.3)
+    full = d.shot()[y0:y0 + H, x0:x0 + W]
+    desk.save_png(full, OUT / "window-volume-full.png")
+    check("a gap between the knob and the number at 100%", np.all(full[362:376, 289:295] == PANEL_GROUND, axis=2).all())
+    set_prop("Volume", GLib.Variant("d", 0.5))
     d.move(*at(120, 340))
     time.sleep(0.3)
+
+    # No title bar: a pull on nothing, or on the ring, moves the window. Its corners are cut.
+    corner = d.shot()[y0:y0 + 2, x0:x0 + 2]
+    check("the corners are round", not np.all(corner == (9, 13, 10), axis=2).any())
+    for what, (px, py), (dx, dy) in (("under the seek bar", (200, 456), (90, -60)), ("on the ring", (180, 168), (-90, 60))):
+        before, playing = (x0, y0), prop("PlaybackStatus")
+        d.drag(*at(px, py), x0 + px + dx, y0 + py + dy)
+        time.sleep(0.5)
+        x0, y0 = window_box(d)
+        moved = x0 - before[0], y0 - before[1]
+        check(f"a pull {what} moves the window", abs(moved[0] - dx) <= 12 and abs(moved[1] - dy) <= 12, f"by {moved}, pulled {dx, dy}")
+        check("and plays or pauses nothing", prop("PlaybackStatus") == playing)
 
     # The Sounds list.
     d.click(*at(300, 327))
@@ -352,6 +372,16 @@ def main():
         method("Scroll", GLib.Variant("(is)", (240, "vertical")), "org.kde.StatusNotifierItem", "/StatusNotifierItem", item)
         check("scrolling on the tray icon is louder", wait_for(lambda: abs(prop("Volume") - 0.40) < 0.001, 3),
               f"{prop('Volume'):.2f}")
+
+        # Escape with nothing open puts the window away too, and lull goes on in the tray.
+        x0, y0 = window_box(d)
+        d.click(*at(120, 340))  # on nothing
+        wait_for(focused, 5)
+        d.key(1)
+        check("Escape puts the window away", wait_for(lambda: window_pid() is None, 3) and lull.proc.poll() is None)
+        windows = count("window.opened")
+        method("Activate", GLib.Variant("(ii)", (0, 0)), "org.kde.StatusNotifierItem", "/StatusNotifierItem", item)
+        check("and a tray click brings it back once more", wait_for(lambda: count("window.opened") > windows, 5))
 
     # A second launch hands over and leaves.
     t = time.time()
