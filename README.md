@@ -1,8 +1,16 @@
 # <img src="packaging/lull.svg" width="64" height="64" align="middle" alt=""> lull
 
-A small, calm player for focus sounds on Linux. It plays one long Opus file, loops it with no gap, and resumes where you left off. Written in Zig.
-It has a window with a ring that moves with the sound, a tray icon, media keys, and a focus timer that floats over your windows.
-Costs about 10 MB with the window and 7 MB in the tray. Opens in about 30 ms. Everything, the ring included, is drawn at your display's real resolution, so it stays sharp at 125%, 150% or 200%.
+lull loops a focus sound without gaps and remembers your position between sessions.
+Play an Opus file from the window, control it with media keys or from the tray,
+and keep a floating focus timer above your work.
+
+**First run.** Put an `.opus` file in `~/Music/lull/` or pass a file path directly
+with `lull path/to/sound.opus`. Press Space to play and **T** to open the timer.
+To start a 30-minute session with a five-minute break, run `lull --focus 30/5`.
+
+The window renders at the display's native resolution, including at fractional
+scales. In local measurements, lull opened in about 30 ms and used about 10 MB
+with the window open and 7 MB in the tray.
 
 lull was written in Rust first, with Slint for the window. That version is in this repo's history: the last Rust commit is `0f751cd`.
 This one uses the same files, state format, log format and command line, so it carries on where that one stopped.
