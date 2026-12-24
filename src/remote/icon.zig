@@ -1,5 +1,5 @@
 //! The tray icon: lull's app icon, a moon over a tide. Drawn once per state and never animated.
-//! The shapes are those of packaging/lull-small.svg. Paused, the tide is grey with two bars cut out
+//! The shapes are those of packaging/lull.svg, without its stars. Paused, the tide is grey with two bars cut out
 //! of it, so the states differ in shape as well as colour.
 
 const std = @import("std");

@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <title>Lull</title>
+  <defs>
+    <linearGradient id="a" gradientUnits="userSpaceOnUse" x1="0" y1="1" x2="0" y2="15"><stop offset="0" stop-color="#1a1c50"/><stop offset="0.5" stop-color="#474ba6"/><stop offset="1" stop-color="#8f80ea"/></linearGradient>
+  </defs>
+  <circle cx="8" cy="8" r="7" fill="url(#a)"/>
+  <circle cx="6" cy="5.5" r="2.5" fill="#fff6d2"/>
+  <path fill="#9b8cfb" d="M1.018 8.5C5 7 9 11 14.928 7A7 7 0 0 1 1.018 8.5Z"/>
+  <path fill="#7fe6ee" d="M1.292 10C6 13 9 6.500 15 8A7 7 0 0 1 1.292 10Z"/>
+  <path fill="#3f9fdf" d="M1.938 11.5C6 14 9 10 14.325 11A7 7 0 0 1 1.938 11.5Z"/>
+</svg>
