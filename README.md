@@ -1,5 +1,8 @@
 # <img src="packaging/lull.svg" width="64" height="64" align="middle" alt=""> lull
 
+> **Lull lives in [RyOS](https://github.com/fakelozic/ryos/tree/main/apps/lull) now**, with its whole history.
+> New versions appear only there; this repository stays as it was on 25 December 2026.
+
 lull loops a focus sound without gaps and remembers your position between sessions.
 Play an Opus file from the window, control it with media keys or from the tray,
 and keep a floating focus timer above your work.
